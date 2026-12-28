@@ -2664,6 +2664,18 @@ int gpu_create_sysfs_file(struct device *dev)
 	}
 #endif
 
+#if defined(CONFIG_MALI_DVFS)
+	/* start at the stock ceiling; a write to /sys/kernel/gpu/gpu_max_clock replaces it */
+	{
+		struct exynos_context *platform = (struct exynos_context *)pkbdev->platform_context;
+
+		if (platform && platform->gpu_max_clock > CONFIG_TEMPEST_BOOT_GPU_MAX) {
+			platform->user_max_lock_input = CONFIG_TEMPEST_BOOT_GPU_MAX;
+			gpu_dvfs_clock_lock(GPU_DVFS_MAX_LOCK, SYSFS_LOCK, CONFIG_TEMPEST_BOOT_GPU_MAX);
+		}
+	}
+#endif
+
 	return 0;
 out:
 	return -ENOENT;

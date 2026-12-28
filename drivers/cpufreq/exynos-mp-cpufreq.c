@@ -2375,6 +2375,13 @@ static int exynos_mp_cpufreq_driver_init(void)
 			if (freq_table[i].frequency > freq_max[cluster] ||
 				freq_table[i].frequency < freq_min[cluster])
 				freq_table[i].frequency = CPUFREQ_ENTRY_INVALID;
+
+			/* A row whose voltage the regulator cannot give (1924 MHz: 1.375 V
+			 * against 1.3 V) would hit BUG_ON in regulator_check_voltage: give it
+			 * 1.125 V (half way between 1794 at 1.000 V and 2002 at 1.200 V). The
+			 * sysfs cluster*_volt_table can raise it later. */
+			if (exynos_info[cluster]->volt_table[i] > exynos_info[cluster]->regulator_max_support_volt)
+				exynos_info[cluster]->volt_table[i] = 1125000;
 		}
 
 		/* setup default qos constraints */
@@ -2434,6 +2441,11 @@ static int exynos_mp_cpufreq_driver_init(void)
 
 		if (exynos_info[cluster]->bus_table)
 			pm_qos_add_request(&exynos_mif_qos[cluster], PM_QOS_BUS_THROUGHPUT, 0);
+
+		/* start at the stock ceiling; a write to clusterN_max_freq replaces it */
+		if (core_max_qos_const[cluster].default_value > CONFIG_TEMPEST_BOOT_CPU_MAX)
+			pm_qos_update_request(&core_max_qos_real[cluster],
+					      CONFIG_TEMPEST_BOOT_CPU_MAX);
 	}
 
 	/* unblock frequency scale */
