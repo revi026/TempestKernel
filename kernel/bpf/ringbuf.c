@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* BPF multi-producer ring buffer, with the Linux ringbuf userspace ABI. */
+/* BPF multi-producer ring buffer, with the Linux ringbuf userspace ABI. Copyright (C) 2026 revi026 */
 #include <linux/bpf.h>
 #include <linux/filter.h>
 #include <linux/mm.h>

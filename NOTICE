@@ -1,0 +1,89 @@
+Tempest kernel for the Samsung Galaxy J7 Prime
+Copyright (C) 2026 revi026, for the changes made after commit 75ba39a08c5649cfaa08a2e74d65f26cf8a4d630 of
+Revival-kernel (Andeveloperlab). Everything before that commit belongs to its own authors; their notices stay as they are.
+
+This is free software under the GNU General Public License, version 2 only (see COPYING). There is NO WARRANTY.
+This notice refers to that licence. Sections 1 and 2 require everybody who passes on this kernel, or a kernel made from it,
+to keep this notice and the other copyright notices intact, to say in the changed files that they were changed and when,
+and to give the complete source under the same licence.
+
+Tempest: https://github.com/revi026/TempestKernel
+
+Changed by revi026 in December 2026
+  arch/arm64/boot/dts/exynos7870.dtsi
+  arch/arm64/net/bpf_jit.h
+  arch/arm64/net/bpf_jit_comp.c
+  block/blk-cgroup.h
+  drivers/battery/s2mu005_fuelgauge.c
+  drivers/battery/sec_battery.c
+  drivers/cpufreq/cpufreq_interactive.c
+  drivers/cpufreq/exynos-mp-cpufreq.c
+  drivers/gpu/arm/t83x/r30p0/platform/exynos/gpu_custom_interface.c
+  drivers/gpu/arm/t83x/r30p0/platform/exynos/gpu_exynos7870.c
+  drivers/input/keyboard/melfas_mip4/mip4.c
+  drivers/kernelsu/kernel/Kbuild
+  drivers/kernelsu/kernel/manager/apk_sign.c
+  drivers/kernelsu/kernel/manager/manager_identity.h
+  drivers/kernelsu/kernel/policy/allowlist.c
+  drivers/kernelsu/kernel/policy/allowlist.h
+  drivers/kernelsu/kernel/policy/app_profile.c
+  drivers/kernelsu/kernel/policy/app_profile.h
+  drivers/kernelsu/kernel/runtime/ksud_integration.c
+  drivers/kernelsu/kernel/supercall/dispatch.c
+  drivers/kernelsu/uapi/app_profile.h
+  drivers/kernelsu/uapi/supercall.h
+  drivers/leds/leds-s2mu005-rgb.c
+  drivers/staging/samsung/sec_reboot.c
+  drivers/usb/gadget/android.c
+  fs/ext4/xattr.c
+  fs/file.c
+  fs/proc/task_mmu.c
+  fs/sdfat/sdfat.c
+  fs/stat.c
+  include/linux/battery/sec_battery.h
+  include/linux/bpf-cgroup.h
+  include/linux/bpf.h
+  include/linux/bpf_verifier.h
+  include/linux/ftrace_event.h
+  include/linux/mm.h
+  include/linux/syscalls.h
+  include/net/bpf_sk_storage.h
+  include/uapi/asm-generic/mman-common.h
+  include/uapi/asm-generic/unistd.h
+  include/uapi/linux/bpf.h
+  init/Kconfig
+  kernel/bpf/Makefile
+  kernel/bpf/arraymap.c
+  kernel/bpf/cgroup.c
+  kernel/bpf/core.c
+  kernel/bpf/hashtab.c
+  kernel/bpf/syscall.c
+  kernel/bpf/verifier.c
+  kernel/cgroup/cgroup.c
+  kernel/cgroup/cpuset.c
+  kernel/fork.c
+  kernel/sys.c
+  kernel/trace/Kconfig
+  kernel/trace/bpf_trace.c
+  mm/madvise.c
+  net/core/bpf_sk_storage.c
+  net/core/filter.c
+  net/core/sock.c
+  net/ipv4/af_inet.c
+  security/commoncap.c
+  security/selinux/ss/avtab.c
+  security/selinux/ss/avtab.h
+  security/selinux/ss/services.c
+
+New, by revi026, December 2026
+  arch/arm64/configs/tempest_on7xelte_defconfig
+  build_tempest.sh
+  drivers/kernelsu/kernel/runtime/.gitignore
+  kernel/bpf/ringbuf.c
+  tempest/bootimg.py
+  tempest/mkdt.py
+  NOTICE
+
+New, made after KernelSU v3.3.2 (tiann and the KernelSU developers), adapted by revi026, December 2026
+  drivers/kernelsu/kernel/policy/uid_policy.c
+  drivers/kernelsu/kernel/policy/uid_policy.h
