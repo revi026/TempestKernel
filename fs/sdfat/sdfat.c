@@ -5484,6 +5484,21 @@ static struct file_system_type sdfat_fs_type = {
 	.fs_flags    = FS_REQUIRES_DEV,
 };
 
+/* Android looks for "exfat" in /proc/filesystems and mounts by that name; the
+ * type of the volume is found out from its boot sector as before
+ */
+static struct file_system_type sdfat_exfat_fs_type = {
+	.owner       = THIS_MODULE,
+	.name        = "exfat",
+	.mount       = sdfat_fs_mount,
+#ifdef CONFIG_SDFAT_DBG_IOCTL
+	.kill_sb    = sdfat_debug_kill_sb,
+#else
+	.kill_sb    = kill_block_super,
+#endif /* CONFIG_SDFAT_DBG_IOCTL */
+	.fs_flags    = FS_REQUIRES_DEV,
+};
+
 static int __init init_sdfat_fs(void)
 {
 	int err;
@@ -5526,6 +5541,10 @@ static int __init init_sdfat_fs(void)
 		goto error;
 	}
 
+	/* "sdfat" goes on working when another driver has the name already */
+	if (register_filesystem(&sdfat_exfat_fs_type))
+		pr_err("[SDFAT] failed to register as exfat\n");
+
 	return 0;
 error:
 	sdfat_uevent_uninit();
@@ -5563,6 +5582,7 @@ static void __exit exit_sdfat_fs(void)
 	}
 
 	sdfat_destroy_inodecache();
+	unregister_filesystem(&sdfat_exfat_fs_type);
 	unregister_filesystem(&sdfat_fs_type);
 
 	fsapi_shutdown();
