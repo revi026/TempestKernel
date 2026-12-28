@@ -393,6 +393,18 @@ static void s2mu005_start_led_pattern(int mode)
 
 
 /**
+* s2mu005_rgb_led_flash_color - steady colour (0xRRGGBB, 0 = off) for kernel-side
+*        confirmations such as the charge-cut switch; does nothing before probe
+**/
+void s2mu005_rgb_led_flash_color(u32 color)
+{
+	if (!g_s2mu005_rgb_led_data)
+		return;
+	s2mu005_rgb_leds_write_all(color, 100, 0);
+}
+EXPORT_SYMBOL(s2mu005_rgb_led_flash_color);
+
+/**
 * s2mu005_rgb_led_blink_work - work handler to execute HW access for blink works
 **/
 static void s2mu005_rgb_led_blink_work(struct work_struct *work)

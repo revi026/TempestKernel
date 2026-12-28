@@ -1819,6 +1819,12 @@ static int s2mu005_fg_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_SCOPE:
 		val->intval = fuelgauge->mode;
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_TYPE:
+		/* listed in the property table but never read: the fuel gauge does
+		 * not charge, so report "none" instead of -EINVAL (log spam in healthd)
+		 */
+		val->intval = POWER_SUPPLY_CHARGE_TYPE_NONE;
+		break;
 	default:
 		return -EINVAL;
 	}

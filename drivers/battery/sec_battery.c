@@ -14,6 +14,7 @@
 #include <linux/ccic/ccic_notifier.h>
 #endif /* CONFIG_CCIC_NOTIFIER */
 #include <linux/moduleparam.h>
+#include <linux/input.h>
 
 static int wl_polling = 10;
 module_param(wl_polling, int, 0644);
@@ -24,6 +25,45 @@ module_param(wl_polling, int, 0644);
 bool sleep_mode = false;
 
 bool slate_mode_state;
+/* set when the hold-Volume-Up switch cut charging; cleared only by a reboot */
+static bool slate_key_activated;
+
+/* The charge cut must never run the battery down: at or below this level it is
+ * released by force, whoever asked for it (hold-Volume-Up key or the sysfs
+ * node used over adb), and it cannot be switched on again until the level is
+ * back above it.
+ */
+#define SLATE_MIN_CAPACITY	25
+
+static void slate_enforce_floor(struct sec_battery_info *battery)
+{
+	if (!battery->slate_mode || battery->capacity > SLATE_MIN_CAPACITY)
+		return;
+	battery->slate_mode = false;
+	slate_mode_state = false;
+	slate_key_activated = false;
+	wake_lock(&battery->cable_wake_lock);
+	queue_delayed_work_on(0, battery->monitor_wqueue,
+			      &battery->cable_work, 0);
+	dev_info(battery->dev,
+		 "%s: capacity %d%% <= %d%%, charge cut released\n",
+		 __func__, battery->capacity, SLATE_MIN_CAPACITY);
+}
+
+/* Battery protection of One UI, written by its BatteryService:
+ * batt_full_capacity: "100", or "80 OPTION" / "80 HIGHSOC" / "80 SLEEP". At
+ *   that level charging stops and the cable keeps powering the phone, so the
+ *   battery rests; it starts again FULL_CAP_HYST percent lower.
+ * batt_soc_rechg: 1 = after a full charge, wait for SOC_RECHG_LEVEL percent.
+ * full_cap_hold changes only in the monitor workqueue.
+ */
+#define FULL_CAP_MIN		50
+#define FULL_CAP_HYST		2
+#define SOC_RECHG_LEVEL		95
+static int full_cap_limit = 100;
+static int soc_rechg;
+static bool full_cap_hold;
+
 static struct device_attribute sec_battery_attrs[] = {
 	SEC_BATTERY_ATTR(batt_reset_soc),
 	SEC_BATTERY_ATTR(batt_read_raw_soc),
@@ -158,6 +198,9 @@ static struct device_attribute sec_battery_attrs[] = {
 	SEC_BATTERY_ATTR(factory_mode_bypass),
 	SEC_BATTERY_ATTR(batt_wdt_control),
 	SEC_BATTERY_ATTR(safety_timer_set),
+	SEC_BATTERY_ATTR(batt_slate_key),
+	SEC_BATTERY_ATTR(batt_full_capacity),
+	SEC_BATTERY_ATTR(batt_soc_rechg),
 };
 
 static enum power_supply_property sec_battery_props[] = {
@@ -509,6 +552,9 @@ static int sec_bat_set_charge(
 	if ((battery->cable_type == POWER_SUPPLY_TYPE_HMT_CONNECTED) ||
 		(battery->cable_type == POWER_SUPPLY_TYPE_OTG))
 		return 0;
+
+	if (full_cap_hold && chg_mode == SEC_BAT_CHG_MODE_CHARGING)
+		chg_mode = SEC_BAT_CHG_MODE_CHARGING_OFF;
 
 	val.intval = battery->status;
 	psy_do_property(battery->pdata->charger_name, set,
@@ -906,6 +952,13 @@ static bool sec_bat_get_cable_type(
 static void sec_bat_set_charging_status(struct sec_battery_info *battery,
 		int status) {
 	union power_supply_propval value;
+
+	if (full_cap_hold && (status == POWER_SUPPLY_STATUS_CHARGING ||
+			      status == POWER_SUPPLY_STATUS_FULL)) {
+		battery->status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		return;
+	}
+
 	switch (status) {
 		case POWER_SUPPLY_STATUS_CHARGING:
 		if (battery->siop_level != 100)
@@ -914,8 +967,10 @@ static void sec_bat_set_charging_status(struct sec_battery_info *battery,
 		
 		case POWER_SUPPLY_STATUS_NOT_CHARGING:
 		case POWER_SUPPLY_STATUS_DISCHARGING:
+			/* a deliberate cut at 100% is no new reference for "full" */
 			if (battery->status == POWER_SUPPLY_STATUS_FULL ||
-				battery->capacity == 100) {
+				(battery->capacity == 100 && !battery->slate_mode &&
+				 full_cap_limit >= 100)) {
 				value.intval = 100;
 				psy_do_property(battery->pdata->fuelgauge_name, set,
 						POWER_SUPPLY_PROP_CHARGE_FULL, value);
@@ -950,6 +1005,67 @@ static void sec_bat_set_charging_status(struct sec_battery_info *battery,
 			break;
 	}
 	battery->status = status;
+}
+
+static void full_cap_check(struct sec_battery_info *battery)
+{
+	union power_supply_propval val;
+
+	if (battery->slate_mode || battery->factory_mode ||
+	    battery->cable_type == POWER_SUPPLY_TYPE_BATTERY ||
+	    battery->cable_type == POWER_SUPPLY_TYPE_OTG ||
+	    battery->cable_type == POWER_SUPPLY_TYPE_HMT_CONNECTED ||
+	    battery->cable_type == POWER_SUPPLY_TYPE_POWER_SHARING) {
+		full_cap_hold = false;
+		return;
+	}
+
+	if (!full_cap_hold) {
+		if (battery->capacity < full_cap_limit ||
+		    full_cap_limit >= 100 ||
+		    battery->health != POWER_SUPPLY_HEALTH_GOOD ||
+		    (battery->status != POWER_SUPPLY_STATUS_CHARGING &&
+		     battery->status != POWER_SUPPLY_STATUS_FULL))
+			return;
+		sec_bat_set_charging_status(battery,
+				POWER_SUPPLY_STATUS_NOT_CHARGING);
+		full_cap_hold = true;
+		battery->charging_mode = SEC_BATTERY_CHARGING_NONE;
+		battery->is_recharging = false;
+		sec_bat_set_charge(battery, SEC_BAT_CHG_MODE_CHARGING_OFF);
+		dev_info(battery->dev, "%s: %d%% >= %d%%, charging held\n",
+			 __func__, battery->capacity, full_cap_limit);
+		return;
+	}
+
+	if (full_cap_limit < 100 &&
+	    battery->capacity > full_cap_limit - FULL_CAP_HYST)
+		return;
+
+	full_cap_hold = false;
+	dev_info(battery->dev, "%s: %d%%, limit %d%%, charging released\n",
+		 __func__, battery->capacity, full_cap_limit);
+	/* any other fault has its own recovery path */
+	if (battery->health != POWER_SUPPLY_HEALTH_GOOD ||
+	    battery->status != POWER_SUPPLY_STATUS_NOT_CHARGING)
+		return;
+	battery->charging_mode = SEC_BATTERY_CHARGING_1ST;
+	sec_bat_set_charging_status(battery, POWER_SUPPLY_STATUS_CHARGING);
+#if defined(CONFIG_BATTERY_SWELLING)
+	if (battery->temperature >= battery->pdata->swelling_high_temp_recov ||
+	    battery->temperature <= battery->pdata->swelling_low_temp_recov_2nd) {
+		/* as after an unsafe temperature: swelling check goes on */
+		battery->swelling_mode = SWELLING_MODE_CHARGING;
+		battery->swelling_full_check_cnt = 0;
+		return;
+	}
+	/* the hold may have begun in swelling mode, with a lower voltage */
+	val.intval = battery->pdata->swelling_normal_float_voltage;
+	psy_do_property(battery->pdata->charger_name, set,
+			POWER_SUPPLY_PROP_VOLTAGE_MAX, val);
+#endif
+	sec_bat_set_charge(battery, SEC_BAT_CHG_MODE_CHARGING);
+	sec_bat_set_charging_current(battery);
 }
 
 static bool sec_bat_battery_cable_check(struct sec_battery_info *battery)
@@ -1142,6 +1258,16 @@ static bool sec_bat_check_recharge(struct sec_battery_info *battery)
 	if (battery->status == POWER_SUPPLY_STATUS_FULL &&
 			battery->charging_mode == SEC_BATTERY_CHARGING_NONE) {
 		int recharging_voltage = battery->pdata->recharge_condition_vcell;
+
+		if (soc_rechg) {
+			if (battery->capacity > SOC_RECHG_LEVEL) {
+				battery->recharge_check_cnt = 0;
+				return false;
+			}
+			battery->expired_time = battery->pdata->recharging_expired_time;
+			battery->prev_safety_time = 0;
+			goto check_recharge_check_count;
+		}
 		if ((battery->current_event & SEC_BAT_CURRENT_EVENT_LOW_TEMP)
 			&& (battery->pdata->swelling_low_temp_2step_mode)) {
 			recharging_voltage = battery->pdata->chg_float_voltage - 150; // float voltage - 150mV
@@ -1766,7 +1892,13 @@ static bool sec_bat_temperature_check(
 	if ((battery->health == POWER_SUPPLY_HEALTH_OVERHEAT) ||
 		(battery->health == POWER_SUPPLY_HEALTH_COLD) ||
 		(battery->health == POWER_SUPPLY_HEALTH_OVERHEATLIMIT)) {
-		if (battery->status != POWER_SUPPLY_STATUS_NOT_CHARGING) {
+		if (battery->status != POWER_SUPPLY_STATUS_NOT_CHARGING ||
+			full_cap_hold) {
+			/* act as while charging; held again after recovery */
+			if (full_cap_hold)
+				battery->charging_mode =
+					SEC_BATTERY_CHARGING_1ST;
+			full_cap_hold = false;
 #if defined(CONFIG_BATTERY_SWELLING_SELF_DISCHARGING) || defined(CONFIG_SW_SELF_DISCHARGING)
 			if ((battery->health == POWER_SUPPLY_HEALTH_OVERHEAT) ||
 				(battery->health == POWER_SUPPLY_HEALTH_OVERHEATLIMIT)) {
@@ -1811,6 +1943,7 @@ static bool sec_bat_temperature_check(
 	} else {
 		/* if recovered from not charging */
 		if ((battery->health == POWER_SUPPLY_HEALTH_GOOD) &&
+			!full_cap_hold &&
 			(battery->status ==
 			 POWER_SUPPLY_STATUS_NOT_CHARGING)) {
 			dev_info(battery->dev,
@@ -3599,6 +3732,7 @@ static void sec_bat_monitor_work(
 				psy_do_property(battery->pdata->fuelgauge_name, get,
 					POWER_SUPPLY_PROP_CAPACITY, value);
 				battery->capacity = value.intval;
+				slate_enforce_floor(battery);
 
 				sec_bat_get_temperature_info(battery);
 				power_supply_changed(&battery->psy_bat);
@@ -3613,6 +3747,8 @@ static void sec_bat_monitor_work(
 	old_ts = c_ts;
 
 	sec_bat_get_battery_info(battery);
+	slate_enforce_floor(battery);
+	full_cap_check(battery);
 
 #if defined(CONFIG_STEP_CHARGING)
 	if(sec_bat_check_step_charging(battery))
@@ -3709,6 +3845,9 @@ static void sec_bat_monitor_work(
 		sec_bat_wc_cv_mode_check(battery);
 
 continue_monitor:
+	/* a check above may just have turned charging on again */
+	if (!full_cap_hold)
+		full_cap_check(battery);
 #if 1
 	/* calculate safety time */
 	if (!battery->charging_block)
@@ -4260,6 +4399,17 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 	case BATT_SLATE_MODE:
 		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
 			battery->slate_mode);
+		break;
+	case BATT_SLATE_KEY:
+		/* 1 while a charge cut is in force, from the key or from adb */
+		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
+			battery->slate_mode ? 1 : 0);
+		break;
+	case BATT_FULL_CAPACITY:
+		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n", full_cap_limit);
+		break;
+	case BATT_SOC_RECHG:
+		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n", soc_rechg);
 		break;
 
 	case BATT_LP_CHARGING:
@@ -4880,6 +5030,13 @@ ssize_t sec_bat_store_attrs(
 	case BATT_SLATE_MODE:
 		if (sscanf(buf, "%d\n", &x) == 1) {
 			if (x == 1) {
+				if (battery->capacity <= SLATE_MIN_CAPACITY) {
+					dev_info(battery->dev,
+						"%s: capacity %d%% <= %d%%, charge cut refused\n",
+						__func__, battery->capacity,
+						SLATE_MIN_CAPACITY);
+					return -EBUSY;
+				}
 				battery->slate_mode = true;
 			} else if (x == 0) {
 				battery->slate_mode = false;
@@ -4895,6 +5052,24 @@ ssize_t sec_bat_store_attrs(
 					   &battery->cable_work, 0);
 			ret = count;
 		}
+		break;
+	case BATT_FULL_CAPACITY:
+		/* "80 OPTION", "80 HIGHSOC", "80 SLEEP" or just "100" */
+		if (sscanf(buf, "%d", &x) != 1 || x < FULL_CAP_MIN || x > 100)
+			return -EINVAL;
+		dev_info(battery->dev, "%s: full capacity %d%% -> %d%%\n",
+			 __func__, full_cap_limit, x);
+		full_cap_limit = x;
+		wake_lock(&battery->monitor_wake_lock);
+		mod_delayed_work_on(0, battery->monitor_wqueue,
+				    &battery->monitor_work, 0);
+		ret = count;
+		break;
+	case BATT_SOC_RECHG:
+		if (sscanf(buf, "%d", &x) != 1 || x < 0 || x > 1)
+			return -EINVAL;
+		soc_rechg = x;
+		ret = count;
 		break;
 
 	case BATT_LP_CHARGING:
@@ -7783,6 +7958,166 @@ static void cable_initial_check(struct sec_battery_info *battery)
 }
 #endif
 
+/* Hold Volume Up for 5 s to cut charging (slate mode) until the next reboot.
+ * Nothing is saved: slate_mode starts false each time this driver probes, so
+ * after a reboot the key has to be held again. The handler only listens, it
+ * never swallows the key, and it also catches a key already held when it
+ * attaches (held since power-on).
+ */
+#define SLATE_KEY_CODE		KEY_VOLUMEUP
+#define SLATE_KEY_HOLD_MS	5000
+
+static struct sec_battery_info *slate_key_battery;
+static struct delayed_work slate_key_work;
+static bool slate_key_down;
+static bool slate_key_registered;
+
+/* Confirmation on the notification LED next to the earpiece: green, red and
+ * blue flashes in turn, four rounds, then the LED is switched off again.
+ */
+#define SLATE_LED_FLASHES	12
+#define SLATE_LED_ON_MS		250
+#define SLATE_LED_GAP_MS	150
+
+extern void s2mu005_rgb_led_flash_color(u32 color) __attribute__((weak));
+
+static struct delayed_work slate_led_work;
+static int slate_led_step;
+
+static void slate_led_work_fn(struct work_struct *work)
+{
+	static const u32 colors[3] = { 0x00FF00, 0xFF0000, 0x0000FF };
+	int step = slate_led_step++;
+
+	if (!s2mu005_rgb_led_flash_color)
+		return;
+	if (step >= SLATE_LED_FLASHES * 2) {
+		s2mu005_rgb_led_flash_color(0);
+		return;
+	}
+	if (!(step & 1)) {
+		s2mu005_rgb_led_flash_color(colors[(step / 2) % 3]);
+		schedule_delayed_work(&slate_led_work,
+				      msecs_to_jiffies(SLATE_LED_ON_MS));
+	} else {
+		s2mu005_rgb_led_flash_color(0);
+		schedule_delayed_work(&slate_led_work,
+				      msecs_to_jiffies(SLATE_LED_GAP_MS));
+	}
+}
+
+static void slate_key_work_fn(struct work_struct *work)
+{
+	struct sec_battery_info *battery = slate_key_battery;
+
+	if (!slate_key_down || !battery || battery->slate_mode)
+		return;
+	if (battery->capacity <= SLATE_MIN_CAPACITY) {
+		dev_info(battery->dev,
+			 "%s: capacity %d%% <= %d%%, charge cut refused\n",
+			 __func__, battery->capacity, SLATE_MIN_CAPACITY);
+		return;
+	}
+	battery->slate_mode = true;
+	slate_mode_state = true;
+	slate_key_activated = true;
+	slate_led_step = 0;
+	schedule_delayed_work(&slate_led_work, 0);
+	wake_lock(&battery->cable_wake_lock);
+	queue_delayed_work_on(0, battery->monitor_wqueue,
+			      &battery->cable_work, 0);
+	dev_info(battery->dev,
+		 "%s: Volume Up held %d ms, slate mode on until reboot\n",
+		 __func__, SLATE_KEY_HOLD_MS);
+}
+
+static void slate_key_event(struct input_handle *handle, unsigned int type,
+			    unsigned int code, int value)
+{
+	if (type != EV_KEY || code != SLATE_KEY_CODE)
+		return;
+	if (value == 1) {
+		slate_key_down = true;
+		schedule_delayed_work(&slate_key_work,
+				      msecs_to_jiffies(SLATE_KEY_HOLD_MS));
+	} else if (value == 0) {
+		slate_key_down = false;
+		cancel_delayed_work(&slate_key_work);
+	}
+}
+
+static int slate_key_connect(struct input_handler *handler,
+			     struct input_dev *dev,
+			     const struct input_device_id *id)
+{
+	struct input_handle *handle;
+	int error;
+
+	handle = kzalloc(sizeof(*handle), GFP_KERNEL);
+	if (!handle)
+		return -ENOMEM;
+	handle->dev = dev;
+	handle->handler = handler;
+	handle->name = "sec_slate_key";
+	error = input_register_handle(handle);
+	if (error)
+		goto err_free;
+	error = input_open_device(handle);
+	if (error)
+		goto err_unregister;
+	if (test_bit(SLATE_KEY_CODE, dev->key)) {
+		slate_key_down = true;
+		schedule_delayed_work(&slate_key_work,
+				      msecs_to_jiffies(SLATE_KEY_HOLD_MS));
+	}
+	return 0;
+err_unregister:
+	input_unregister_handle(handle);
+err_free:
+	kfree(handle);
+	return error;
+}
+
+static void slate_key_disconnect(struct input_handle *handle)
+{
+	input_close_device(handle);
+	input_unregister_handle(handle);
+	kfree(handle);
+}
+
+static const struct input_device_id slate_key_ids[] = {
+	{
+		.flags = INPUT_DEVICE_ID_MATCH_EVBIT |
+			 INPUT_DEVICE_ID_MATCH_KEYBIT,
+		.evbit = { BIT_MASK(EV_KEY) },
+		.keybit = { [BIT_WORD(SLATE_KEY_CODE)] =
+				BIT_MASK(SLATE_KEY_CODE) },
+	},
+	{ },
+};
+
+static struct input_handler slate_key_handler = {
+	.event		= slate_key_event,
+	.connect	= slate_key_connect,
+	.disconnect	= slate_key_disconnect,
+	.name		= "sec_slate_key",
+	.id_table	= slate_key_ids,
+};
+
+static void sec_slate_key_start(struct sec_battery_info *battery)
+{
+	slate_key_battery = battery;
+	if (slate_key_registered)
+		return;
+	INIT_DELAYED_WORK(&slate_key_work, slate_key_work_fn);
+	INIT_DELAYED_WORK(&slate_led_work, slate_led_work_fn);
+	if (input_register_handler(&slate_key_handler)) {
+		pr_err("%s: cannot register the slate key handler\n", __func__);
+		return;
+	}
+	slate_key_registered = true;
+}
+
 static int sec_battery_probe(struct platform_device *pdev)
 {
 	sec_battery_platform_data_t *pdata = NULL;
@@ -8208,6 +8543,10 @@ static int sec_battery_probe(struct platform_device *pdev)
 
 	if (battery->pdata->check_battery_callback)
 		battery->present = battery->pdata->check_battery_callback();
+
+	/* hold Volume Up 5 s to cut charging: a developer's switch, nothing in a ROM explains it */
+	if (IS_ENABLED(CONFIG_TEMPEST_DEBUG))
+		sec_slate_key_start(battery);
 
 	dev_info(battery->dev,
 		"%s: SEC Battery Driver Loaded\n", __func__);
