@@ -2611,10 +2611,92 @@ static const struct bpf_func_proto bpf_get_socket_uid_proto = {
 	.arg1_type      = ARG_PTR_TO_CTX,
 };
 
+/* #24 compatibility helpers: lookup deliberately reports no matching socket.
+ * No references are acquired, so release has nothing to drop. */
+BPF_CALL_5(bpf_compat_sk_lookup, void *, ctx, void *, tuple,
+           u32, tuple_size, u64, netns, u64, flags)
+{
+	return 0;
+}
+
+static const struct bpf_func_proto bpf_compat_sk_lookup_proto = {
+	.func = bpf_compat_sk_lookup,
+	.gpl_only = false,
+	.ret_type = RET_PTR_TO_SOCKET_OR_NULL,
+	.arg1_type = ARG_PTR_TO_CTX,
+	.arg2_type = ARG_PTR_TO_MEM,
+	.arg3_type = ARG_CONST_SIZE,
+	.arg4_type = ARG_ANYTHING,
+	.arg5_type = ARG_ANYTHING,
+};
+
+BPF_CALL_1(bpf_compat_sk_release, struct sock *, sk)
+{
+	return 0;
+}
+
+static const struct bpf_func_proto bpf_compat_sk_release_proto = {
+	.func = bpf_compat_sk_release,
+	.gpl_only = false,
+	.ret_type = RET_INTEGER,
+	.arg1_type = ARG_PTR_TO_SOCKET,
+};
+
+/* Boot compatibility cookie only: namespace distinction is not implemented. */
+BPF_CALL_1(bpf_compat_get_netns_cookie, void *, ctx)
+{
+	return 1;
+}
+
+static const struct bpf_func_proto bpf_compat_get_netns_cookie_proto = {
+	.func = bpf_compat_get_netns_cookie,
+	.gpl_only = false,
+	.ret_type = RET_INTEGER,
+	.arg1_type = ARG_PTR_TO_CTX_OR_NULL,
+};
+
+extern const struct bpf_func_proto bpf_ringbuf_output_proto;
+extern const struct bpf_func_proto bpf_ringbuf_reserve_proto;
+extern const struct bpf_func_proto bpf_ringbuf_submit_proto;
+extern const struct bpf_func_proto bpf_ringbuf_discard_proto;
+extern const struct bpf_func_proto bpf_ringbuf_query_proto;
+
 static const struct bpf_func_proto *
 sk_filter_func_proto(enum bpf_func_id func_id)
 {
 	switch (func_id) {
+	case BPF_FUNC_sk_lookup_tcp:
+	case BPF_FUNC_sk_lookup_udp:
+		return &bpf_compat_sk_lookup_proto;
+	case BPF_FUNC_sk_release:
+		return &bpf_compat_sk_release_proto;
+	case BPF_FUNC_get_netns_cookie:
+		return &bpf_compat_get_netns_cookie_proto;
+	case BPF_FUNC_ringbuf_output:
+		if (!capable(CAP_SYS_ADMIN))
+			return NULL;
+		return &bpf_ringbuf_output_proto;
+	case BPF_FUNC_ringbuf_query:
+		if (!capable(CAP_SYS_ADMIN))
+			return NULL;
+		return &bpf_ringbuf_query_proto;
+	case BPF_FUNC_ringbuf_reserve:
+		if (!capable(CAP_SYS_ADMIN))
+			return NULL;
+		return &bpf_ringbuf_reserve_proto;
+	case BPF_FUNC_ringbuf_submit:
+		if (!capable(CAP_SYS_ADMIN))
+			return NULL;
+		return &bpf_ringbuf_submit_proto;
+	case BPF_FUNC_ringbuf_discard:
+		if (!capable(CAP_SYS_ADMIN))
+			return NULL;
+		return &bpf_ringbuf_discard_proto;
+	case BPF_FUNC_get_current_pid_tgid:
+		return &bpf_get_current_pid_tgid_proto;
+
+	case BPF_FUNC_skb_load_bytes:
+		return &bpf_skb_load_bytes_proto;
 	case BPF_FUNC_skb_load_bytes_relative:
 		return &bpf_skb_load_bytes_relative_proto;
 	case BPF_FUNC_map_lookup_elem:
@@ -2649,18 +2731,53 @@ sk_filter_func_proto(enum bpf_func_id func_id)
 	}
 }
 
+BPF_CALL_1(bpf_get_socket_cookie_sock, struct sock *, sk)
+{
+	return sock_gen_cookie(sk);
+}
+
+static const struct bpf_func_proto bpf_get_socket_cookie_sock_proto = {
+	.func		= bpf_get_socket_cookie_sock,
+	.gpl_only	= false,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_PTR_TO_CTX,
+};
+
 static const struct bpf_func_proto *
 sock_filter_func_proto(enum bpf_func_id func_id)
 {
-        switch (func_id) {
-        /* inet and inet6 sockets are created in a process
-         * context so there is always a valid uid/gid
-         */
-        case BPF_FUNC_get_current_uid_gid:
-                return &bpf_get_current_uid_gid_proto;
-        default:
-                return sk_filter_func_proto(func_id);
-        }
+	switch (func_id) {
+	case BPF_FUNC_get_socket_cookie:
+		return &bpf_get_socket_cookie_sock_proto;
+	case BPF_FUNC_sk_storage_get:
+		return &bpf_sk_storage_get_cg_sock_proto;
+	case BPF_FUNC_get_netns_cookie:
+		return &bpf_compat_get_netns_cookie_proto;
+	/* Share context-independent helpers only. In particular, skb
+	 * helpers cannot interpret a socket create/release context.
+	 */
+	case BPF_FUNC_map_lookup_elem:
+	case BPF_FUNC_map_update_elem:
+	case BPF_FUNC_map_delete_elem:
+	case BPF_FUNC_get_current_pid_tgid:
+	case BPF_FUNC_get_current_uid_gid:
+	case BPF_FUNC_get_prandom_u32:
+	case BPF_FUNC_get_smp_processor_id:
+	case BPF_FUNC_get_numa_node_id:
+	case BPF_FUNC_tail_call:
+	case BPF_FUNC_ktime_get_ns:
+	case BPF_FUNC_ktime_get_boot_ns:
+	case BPF_FUNC_ringbuf_output:
+	case BPF_FUNC_ringbuf_reserve:
+	case BPF_FUNC_ringbuf_submit:
+	case BPF_FUNC_ringbuf_discard:
+	case BPF_FUNC_ringbuf_query:
+		return sk_filter_func_proto(func_id);
+	case BPF_FUNC_trace_printk:
+		return capable(CAP_SYS_ADMIN) ? bpf_get_trace_printk_proto() : NULL;
+	default:
+		return NULL;
+	}
 }
 
 static const struct bpf_func_proto *
@@ -2948,6 +3065,7 @@ static bool tc_cls_act_is_valid_access(int off, int size,
 		case offsetof(struct __sk_buff, mark):
 		case offsetof(struct __sk_buff, tc_index):
 		case offsetof(struct __sk_buff, priority):
+		case offsetof(struct __sk_buff, queue_mapping):
 		case offsetof(struct __sk_buff, cb[0]) ...
 		     offsetof(struct __sk_buff, cb[4]):
 		case offsetof(struct __sk_buff, tc_classid):
@@ -3094,6 +3212,13 @@ static u32 sk_filter_convert_ctx_access(enum bpf_access_type type, int dst_reg,
 		return convert_skb_access(SKF_AD_PKTTYPE, dst_reg, src_reg, insn);
 
 	case offsetof(struct __sk_buff, queue_mapping):
+		if (type == BPF_WRITE) {
+			BUILD_BUG_ON(FIELD_SIZEOF(struct sk_buff, queue_mapping) != 2);
+
+			*insn++ = BPF_STX_MEM(BPF_H, dst_reg, src_reg,
+					      offsetof(struct sk_buff, queue_mapping));
+			break;
+		}
 		return convert_skb_access(SKF_AD_QUEUE, dst_reg, src_reg, insn);
 
 	case offsetof(struct __sk_buff, vlan_present):
@@ -3596,10 +3721,48 @@ cg_sockopt_func_proto(enum bpf_func_id func_id)
 }
 
 static bool cg_sockopt_is_valid_access(int off, int size,
-                                      enum bpf_access_type type,
-                                      enum bpf_reg_type *reg_type)
+				       enum bpf_access_type type,
+				       enum bpf_reg_type *reg_type)
 {
-	return true;
+	if (off < 0 || (unsigned int)off >= sizeof(struct bpf_sockopt))
+		return false;
+	if (size <= 0 || off % size != 0)
+		return false;
+
+	if (type == BPF_WRITE) {
+		switch (off) {
+		case offsetof(struct bpf_sockopt, optlen):
+		case offsetof(struct bpf_sockopt, retval):
+			return size == sizeof(__s32);
+		default:
+			return false;
+		}
+	}
+
+	switch (off) {
+	case offsetof(struct bpf_sockopt, sk):
+		if (size != sizeof(__u64))
+			return false;
+		*reg_type = PTR_TO_SOCKET;
+		return true;
+	case offsetof(struct bpf_sockopt, optval):
+		if (size != sizeof(__u64))
+			return false;
+		*reg_type = PTR_TO_PACKET;
+		return true;
+	case offsetof(struct bpf_sockopt, optval_end):
+		if (size != sizeof(__u64))
+			return false;
+		*reg_type = PTR_TO_PACKET_END;
+		return true;
+	case offsetof(struct bpf_sockopt, level):
+	case offsetof(struct bpf_sockopt, optname):
+	case offsetof(struct bpf_sockopt, optlen):
+	case offsetof(struct bpf_sockopt, retval):
+		return size == sizeof(__s32);
+	default:
+		return false;
+	}
 }
 
 #define CG_SOCKOPT_ACCESS_FIELD(T, F)					\
@@ -3687,7 +3850,7 @@ static const struct bpf_verifier_ops cg_skb_ops = {
 };
 
 static const struct bpf_verifier_ops cg_sock_ops = {
-	.get_func_proto		= sk_filter_func_proto,
+	.get_func_proto		= sock_filter_func_proto,
 	.is_valid_access	= sock_filter_is_valid_access,
 	.convert_ctx_access	= sock_filter_convert_ctx_access,
 };

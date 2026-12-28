@@ -126,6 +126,7 @@
 #include <net/net_namespace.h>
 #include <net/request_sock.h>
 #include <net/sock.h>
+#include <net/bpf_sk_storage.h>
 #include <linux/net_tstamp.h>
 #include <net/xfrm.h>
 #include <linux/ipsec.h>
@@ -1457,6 +1458,10 @@ static void __sk_free(struct sock *sk)
 {
 	struct sk_filter *filter;
 
+#ifdef CONFIG_BPF_SYSCALL
+	bpf_sk_storage_free(sk);
+#endif
+
 	if (sk->sk_destruct)
 		sk->sk_destruct(sk);
 
@@ -1542,6 +1547,10 @@ struct sock *sk_clone_lock(const struct sock *sk, const gfp_t priority)
 		struct sk_filter *filter;
 
 		sock_copy(newsk, sk);
+#ifdef CONFIG_BPF_SYSCALL
+		/* Storage belongs to the original socket, never to its clone. */
+		RCU_INIT_POINTER(newsk->sk_bpf_storage, NULL);
+#endif
 
 		newsk->sk_prot_creator = sk->sk_prot;
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Copyright (c) 2019 Facebook  */
+#include <linux/init.h>
 #include <linux/rculist.h>
 #include <linux/list.h>
 #include <linux/hash.h>
@@ -481,7 +482,7 @@ static int sk_storage_delete(struct sock *sk, struct bpf_map *map)
 	return 0;
 }
 
-/* Called by __sk_destruct() */
+/* Called by __sk_free() before the socket destructor. */
 void bpf_sk_storage_free(struct sock *sk)
 {
 	struct bpf_sk_storage_elem *selem;
@@ -650,6 +651,10 @@ static void *bpf_fd_sk_storage_lookup_elem(struct bpf_map *map, void *key)
 	fd = *(int *)key;
 	sock = sockfd_lookup(fd, &err);
 	if (sock) {
+		if (!sock->sk) {
+			sockfd_put(sock);
+			return ERR_PTR(-EINVAL);
+		}
 		sdata = sk_storage_lookup(sock->sk, map, true);
 		sockfd_put(sock);
 		return sdata ? sdata->data : NULL;
@@ -668,6 +673,10 @@ static int bpf_fd_sk_storage_update_elem(struct bpf_map *map, void *key,
 	fd = *(int *)key;
 	sock = sockfd_lookup(fd, &err);
 	if (sock) {
+		if (!sock->sk) {
+			sockfd_put(sock);
+			return -EINVAL;
+		}
 		sdata = sk_storage_update(sock->sk, map, value, map_flags);
 		sockfd_put(sock);
 		return IS_ERR(sdata) ? PTR_ERR(sdata) : 0;
@@ -684,6 +693,10 @@ static int bpf_fd_sk_storage_delete_elem(struct bpf_map *map, void *key)
 	fd = *(int *)key;
 	sock = sockfd_lookup(fd, &err);
 	if (sock) {
+		if (!sock->sk) {
+			sockfd_put(sock);
+			return -EINVAL;
+		}
 		err = sk_storage_delete(sock->sk, map);
 		sockfd_put(sock);
 		return err;
@@ -692,12 +705,21 @@ static int bpf_fd_sk_storage_delete_elem(struct bpf_map *map, void *key)
 	return err;
 }
 
+/* skb->sk can refer to a smaller object. This tree's sk_fullsock()
+ * excludes TIME_WAIT only, although TCP_NEW_SYN_RECV is defined.
+ */
+static bool storage_has_full_socket(const struct sock *sk)
+{
+	return sk && READ_ONCE(sk->sk_state) != TCP_NEW_SYN_RECV &&
+	       sk_fullsock(sk);
+}
+
 BPF_CALL_4(bpf_sk_storage_get, struct bpf_map *, map, struct sock *, sk,
 	   void *, value, u64, flags)
 {
 	struct bpf_sk_storage_data *sdata;
 
-	if (flags > BPF_SK_STORAGE_GET_F_CREATE)
+	if (!storage_has_full_socket(sk) || flags > BPF_SK_STORAGE_GET_F_CREATE)
 		return (unsigned long)NULL;
 
 	sdata = sk_storage_lookup(sk, map, true);
@@ -712,9 +734,7 @@ BPF_CALL_4(bpf_sk_storage_get, struct bpf_map *, map, struct sock *, sk,
 	     */
 	    refcount_inc_not_zero(&sk->sk_refcnt)) {
 		sdata = sk_storage_update(sk, map, value, BPF_NOEXIST);
-		/* sk must be a fullsock (guaranteed by verifier),
-		 * so sock_gen_put() is unnecessary.
-		 */
+		/* The runtime check above excludes non-full sockets. */
 		sock_put(sk);
 		return IS_ERR(sdata) ?
 			(unsigned long)NULL : (unsigned long)sdata->data;
@@ -725,6 +745,9 @@ BPF_CALL_4(bpf_sk_storage_get, struct bpf_map *, map, struct sock *, sk,
 
 BPF_CALL_2(bpf_sk_storage_delete, struct bpf_map *, map, struct sock *, sk)
 {
+	if (!storage_has_full_socket(sk))
+		return -ENOENT;
+
 	if (refcount_inc_not_zero(&sk->sk_refcnt)) {
 		int err;
 
@@ -751,7 +774,18 @@ const struct bpf_func_proto bpf_sk_storage_get_proto = {
 	.gpl_only	= false,
 	.ret_type	= RET_PTR_TO_MAP_VALUE_OR_NULL,
 	.arg1_type	= ARG_CONST_MAP_PTR,
-	.arg2_type	= ARG_PTR_TO_SOCKET,
+	.arg2_type	= ARG_PTR_TO_SOCK_COMMON_NONNULL,
+	.arg3_type	= ARG_PTR_TO_MAP_VALUE_OR_NULL,
+	.arg4_type	= ARG_ANYTHING,
+};
+
+/* CGROUP_SOCK passes a full struct sock as its context. */
+const struct bpf_func_proto bpf_sk_storage_get_cg_sock_proto = {
+	.func		= bpf_sk_storage_get,
+	.gpl_only	= false,
+	.ret_type	= RET_PTR_TO_MAP_VALUE_OR_NULL,
+	.arg1_type	= ARG_CONST_MAP_PTR,
+	.arg2_type	= ARG_PTR_TO_CTX,
 	.arg3_type	= ARG_PTR_TO_MAP_VALUE_OR_NULL,
 	.arg4_type	= ARG_ANYTHING,
 };
@@ -761,5 +795,17 @@ const struct bpf_func_proto bpf_sk_storage_delete_proto = {
 	.gpl_only	= false,
 	.ret_type	= RET_INTEGER,
 	.arg1_type	= ARG_CONST_MAP_PTR,
-	.arg2_type	= ARG_PTR_TO_SOCKET,
+	.arg2_type	= ARG_PTR_TO_SOCK_COMMON_NONNULL,
 };
+
+static struct bpf_map_type_list sk_storage_map_type __read_mostly = {
+	.ops = &sk_storage_map_ops,
+	.type = BPF_MAP_TYPE_SK_STORAGE,
+};
+
+static int __init register_sk_storage_map(void)
+{
+	bpf_register_map_type(&sk_storage_map_type);
+	return 0;
+}
+late_initcall(register_sk_storage_map);

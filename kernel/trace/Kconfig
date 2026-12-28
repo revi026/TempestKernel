@@ -437,11 +437,15 @@ config UPROBE_EVENT
 
 config BPF_EVENTS
 	depends on BPF_SYSCALL
-	depends on (KPROBE_EVENT || UPROBE_EVENT) && PERF_EVENTS
+	depends on PERF_EVENTS && EVENT_TRACING
 	bool
 	default y
 	help
-	  This allows the user to attach BPF programs to kprobe events.
+	  This allows the user to attach BPF programs to tracepoints and
+	  perf events (and to kprobe events where kprobes exist).
+	  arm64 3.18 has no kprobes, so the upstream dependency on
+	  KPROBE_EVENT || UPROBE_EVENT kept this off and Android 17 could not
+	  load any BPF_PROG_TYPE_TRACEPOINT program (gpuMem.bpf etc.).
 
 config PROBE_EVENTS
 	def_bool n

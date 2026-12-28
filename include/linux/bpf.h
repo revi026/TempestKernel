@@ -11,6 +11,7 @@
 
 #include <linux/workqueue.h>
 #include <linux/file.h>
+struct poll_table_struct;
 #include <linux/percpu.h>
 #include <linux/err.h>
 #include <linux/rbtree_latch.h>
@@ -19,9 +20,13 @@ struct perf_event;
 struct bpf_map;
 
 /* map is generic key/value storage optionally accesible by eBPF programs */
+struct vm_area_struct;
+
 struct bpf_map_ops {
 	/* funcs callable from userspace (via syscall) */
 	int (*map_alloc_check)(union bpf_attr *attr);
+	int (*map_mmap)(struct bpf_map *map, struct vm_area_struct *vma);
+	unsigned int (*map_poll)(struct bpf_map *, struct file *, struct poll_table_struct *);
 	struct bpf_map *(*map_alloc)(union bpf_attr *attr);
 	void (*map_release)(struct bpf_map *map, struct file *map_file);
 	void (*map_free)(struct bpf_map *map);
@@ -94,6 +99,8 @@ enum bpf_arg_type {
 	ARG_ANYTHING,		/* any (initialized) argument is ok */
 	ARG_PTR_TO_SOCKET,	/* pointer to bpf_sock */
 	ARG_PTR_TO_SOCK_COMMON = ARG_PTR_TO_SOCKET + 2,	/* pointer to sock_common */
+	ARG_PTR_TO_CTX_OR_NULL, ARG_PTR_TO_ALLOC_MEM, ARG_CONST_ALLOC_SIZE_OR_ZERO,
+	ARG_PTR_TO_SOCK_COMMON_NONNULL,
 };
 
 /* type of values returned from helper functions */
@@ -102,6 +109,7 @@ enum bpf_return_type {
 	RET_VOID,			/* function doesn't return anything */
 	RET_PTR_TO_MAP_VALUE_OR_NULL,	/* returns a pointer to map elem value or NULL */
 	RET_PTR_TO_SOCKET_OR_NULL,	/* returns a pointer to a socket or NULL */
+	RET_PTR_TO_MEM_OR_NULL,
 	RET_PTR_TO_TCP_SOCK_OR_NULL,	/* returns a pointer to a tcp_sock or NULL */
 };
 
@@ -165,10 +173,15 @@ enum bpf_reg_type {
 
 	PTR_TO_SOCKET,		 /* reg points to struct bpf_sock */
 	PTR_TO_SOCKET_OR_NULL,	 /* reg points to struct bpf_sock or NULL */
+	PTR_TO_MEM, PTR_TO_MEM_OR_NULL,
 	PTR_TO_SOCK_COMMON,	 /* reg points to sock_common */
 	PTR_TO_SOCK_COMMON_OR_NULL, /* reg points to sock_common or NULL */
 	PTR_TO_TCP_SOCK,	 /* reg points to struct tcp_sock */
 	PTR_TO_TCP_SOCK_OR_NULL, /* reg points to struct tcp_sock or NULL */
+	/* frame_pointer + imm + a bounded variable part [min_value, max_value];
+	 * only for privileged programs
+	 */
+	PTR_TO_STACK_VAR,
 };
 
 struct bpf_prog;

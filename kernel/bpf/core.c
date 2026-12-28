@@ -1248,13 +1248,49 @@ out:
 	LDST(W,  u32)
 	LDST(DW, u64)
 #undef LDST
-	STX_XADD_W: /* lock xadd *(u32 *)(dst_reg + off16) += src_reg */
-		atomic_add((u32) SRC, (atomic_t *)(unsigned long)
-			   (DST + insn->off));
+	STX_XADD_W: /* lock xadd *(u32 *)(dst_reg + off16) += src_reg, and friends */
+		switch (insn->imm) {
+		case BPF_ADD:
+			atomic_add((u32) SRC, (atomic_t *)(unsigned long)
+				   (DST + insn->off));
+			break;
+		case BPF_ADD | BPF_FETCH:
+			SRC = (u32) (atomic_add_return((u32) SRC,
+					(atomic_t *)(unsigned long)
+					(DST + insn->off)) - (u32) SRC);
+			break;
+		case BPF_XCHG:
+			SRC = (u32) atomic_xchg((atomic_t *)(unsigned long)
+						(DST + insn->off), (u32) SRC);
+			break;
+		case BPF_CMPXCHG:
+			BPF_R0 = (u32) atomic_cmpxchg((atomic_t *)(unsigned long)
+						      (DST + insn->off),
+						      (u32) BPF_R0, (u32) SRC);
+			break;
+		}
 		CONT;
-	STX_XADD_DW: /* lock xadd *(u64 *)(dst_reg + off16) += src_reg */
-		atomic64_add((u64) SRC, (atomic64_t *)(unsigned long)
-			     (DST + insn->off));
+	STX_XADD_DW: /* lock xadd *(u64 *)(dst_reg + off16) += src_reg, and friends */
+		switch (insn->imm) {
+		case BPF_ADD:
+			atomic64_add((u64) SRC, (atomic64_t *)(unsigned long)
+				     (DST + insn->off));
+			break;
+		case BPF_ADD | BPF_FETCH:
+			SRC = (u64) (atomic64_add_return((u64) SRC,
+					(atomic64_t *)(unsigned long)
+					(DST + insn->off)) - (u64) SRC);
+			break;
+		case BPF_XCHG:
+			SRC = (u64) atomic64_xchg((atomic64_t *)(unsigned long)
+						  (DST + insn->off), (u64) SRC);
+			break;
+		case BPF_CMPXCHG:
+			BPF_R0 = (u64) atomic64_cmpxchg((atomic64_t *)(unsigned long)
+							(DST + insn->off),
+							(u64) BPF_R0, (u64) SRC);
+			break;
+		}
 		CONT;
 	LD_ABS_W: /* BPF_R0 = ntohl(*(u32 *) (skb->data + imm32)) */
 		off = IMM;

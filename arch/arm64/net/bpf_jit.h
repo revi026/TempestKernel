@@ -72,6 +72,14 @@
 #define A64_STR64(Xt, Xn, Xm) A64_LS_REG(Xt, Xn, Xm, 64, STORE)
 #define A64_LDR64(Xt, Xn, Xm) A64_LS_REG(Xt, Xn, Xm, 64, LOAD)
 
+/* Load/store exclusive */
+#define A64_LDXR(sf, Rt, Xn) \
+	(((sf) ? 0xc85f7c00u : 0x885f7c00u) | \
+	 ((u32)(Xn) << 5) | (u32)(Rt))
+#define A64_STXR(sf, Ws, Xt, Xn) \
+	(((sf) ? 0xc8007c00u : 0x88007c00u) | \
+	 ((u32)(Ws) << 16) | ((u32)(Xn) << 5) | (u32)(Xt))
+
 /* Load/store register pair */
 #define A64_LS_PAIR(Rt, Rt2, Rn, offset, ls, type) \
 	aarch64_insn_gen_load_store_pair(Rt, Rt2, Rn, offset, \

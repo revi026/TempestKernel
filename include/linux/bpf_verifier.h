@@ -33,6 +33,11 @@ struct bpf_reg_state {
 		 */
 		struct bpf_map *map_ptr;
 	};
+	/* PTR_TO_MEM only: byte offset of this pointer from the start of its
+	 * ringbuf record. imm then holds the bytes left after that offset.
+	 * Placed before id so states_equal() sees it in both of its compares.
+	 */
+	u32 mem_off;
 	u32 id;
 	/* Used to determine if any memory access using this register will
 	 * result in a bad access. These two fields must be last.
@@ -55,6 +60,7 @@ enum bpf_stack_slot_type {
  * type of all registers and stack info
  */
 struct bpf_verifier_state {
+	u32 ring_id; /* one outstanding reservation per path */
 	struct bpf_reg_state regs[MAX_BPF_REG];
 	u8 stack_slot_type[MAX_BPF_STACK];
 	struct bpf_reg_state spilled_regs[MAX_BPF_STACK / BPF_REG_SIZE];
@@ -72,6 +78,7 @@ struct bpf_insn_aux_data {
 		struct bpf_map *map_ptr;        /* pointer for call insn into lookup_elem */
 	};
 	int sanitize_stack_off; /* stack slot to be cleared */
+	u32 value_off; /* BPF_PSEUDO_MAP_VALUE ld_imm64: offset into the map value */
 	bool seen; /* this insn was processed by the verifier */
 };
 

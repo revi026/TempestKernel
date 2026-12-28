@@ -625,7 +625,26 @@ emit_cond_jmp:
 	case BPF_STX | BPF_XADD | BPF_W:
 	/* STX XADD: lock *(u64 *)(dst + off) += src */
 	case BPF_STX | BPF_XADD | BPF_DW:
-		goto notyet;
+	{
+		const bool is64 = BPF_SIZE(code) == BPF_DW;
+		const u8 tmp3 = A64_R(16);
+
+		/* fetch, xchg and cmpxchg are left to the interpreter */
+		if (imm != 0)
+			goto notyet;
+
+		ctx->tmp_used = 1;
+		/* tmp = dst + off */
+		emit_a64_mov_i(1, tmp, off, ctx);
+		emit(A64_ADD(1, tmp, dst, tmp), ctx);
+		/* tmp2 = *(tmp); tmp2 += src; *(tmp) = tmp2 */
+		emit(A64_LDXR(is64, tmp2, tmp), ctx);
+		emit(A64_ADD(is64, tmp2, tmp2, src), ctx);
+		emit(A64_STXR(is64, tmp3, tmp2, tmp), ctx);
+		/* retry while exclusive store fails */
+		emit(A64_CBNZ(0, tmp3, -3), ctx);
+		break;
+	}
 
 	/* R0 = ntohx(*(size *)(((struct sk_buff *)R6)->data + imm)) */
 	case BPF_LD | BPF_ABS | BPF_W:

@@ -13,13 +13,14 @@
 #include <linux/err.h>
 #include <linux/slab.h>
 #include <linux/mm.h>
+#include <linux/vmalloc.h>
 #include <linux/filter.h>
 #include <linux/perf_event.h>
 
 #include "map_in_map.h"
 
 #define ARRAY_CREATE_FLAG_MASK \
-	(BPF_F_RDONLY | BPF_F_WRONLY)
+	(BPF_F_RDONLY | BPF_F_WRONLY | BPF_F_RDONLY_PROG | BPF_F_WRONLY_PROG | BPF_F_MMAPABLE)
 
 static void bpf_array_free_percpu(struct bpf_array *array)
 {
@@ -59,6 +60,10 @@ static struct bpf_map *array_map_alloc(union bpf_attr *attr)
 	u64 cost, array_size, mask64;
 	struct bpf_array *array;
 	int ret;
+
+	if ((attr->map_flags & BPF_F_MMAPABLE) &&
+	    attr->map_type != BPF_MAP_TYPE_ARRAY)
+		return ERR_PTR(-EINVAL);
 
 	/* check sanity of attributes */
 	if (attr->max_entries == 0 || attr->key_size != 4 ||
@@ -101,6 +106,9 @@ static struct bpf_map *array_map_alloc(union bpf_attr *attr)
 	else
 		array_size += (u64) max_entries * elem_size;
 
+	if (attr->map_flags & BPF_F_MMAPABLE)
+		array_size = PAGE_SIZE + PAGE_ALIGN((u64)max_entries * elem_size);
+
 	/* make sure there is no u32 overflow later in round_up() */
 	cost = array_size;
 	if (cost >= U32_MAX - PAGE_SIZE)
@@ -117,7 +125,13 @@ static struct bpf_map *array_map_alloc(union bpf_attr *attr)
 		return ERR_PTR(ret);
 
 	/* allocate all map elements and zero-initialize them */
-	array = bpf_map_area_alloc(array_size);
+	if (attr->map_flags & BPF_F_MMAPABLE) {
+		void *base = vmalloc_user(array_size);
+
+		array = base ? base + PAGE_SIZE - offsetof(struct bpf_array, value) : NULL;
+	} else {
+		array = bpf_map_area_alloc(array_size);
+	}
 	if (!array)
 		return ERR_PTR(-ENOMEM);
 	array->index_mask = index_mask;
@@ -299,10 +313,27 @@ static void array_map_free(struct bpf_map *map)
 	if (array->map.map_type == BPF_MAP_TYPE_PERCPU_ARRAY)
 		bpf_array_free_percpu(array);
 
-	bpf_map_area_free(array);
+	if (map->map_flags & BPF_F_MMAPABLE)
+		vfree((void *)array->value - PAGE_SIZE);
+	else
+		bpf_map_area_free(array);
+}
+
+static int array_map_mmap(struct bpf_map *map, struct vm_area_struct *vma)
+{
+	struct bpf_array *array = container_of(map, struct bpf_array, map);
+	unsigned long size = PAGE_ALIGN((u64)map->max_entries * array->elem_size);
+	unsigned long len = vma->vm_end - vma->vm_start;
+
+	if (!(map->map_flags & BPF_F_MMAPABLE) ||
+	    vma->vm_pgoff > (size >> PAGE_SHIFT) ||
+	    len > size - (vma->vm_pgoff << PAGE_SHIFT))
+		return -EINVAL;
+	return remap_vmalloc_range(vma, array->value, vma->vm_pgoff);
 }
 
 static const struct bpf_map_ops array_ops = {
+	.map_mmap = array_map_mmap,
 	.map_alloc = array_map_alloc,
 	.map_free = array_map_free,
 	.map_get_next_key = array_map_get_next_key,

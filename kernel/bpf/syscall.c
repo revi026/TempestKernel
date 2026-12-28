@@ -10,8 +10,10 @@
  * General Public License for more details.
  */
 #include <linux/bpf.h>
+#include <linux/poll.h>
 #include <linux/syscalls.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/vmalloc.h>
 #include <linux/mmzone.h>
 #include <linux/anon_inodes.h>
@@ -253,11 +255,30 @@ static ssize_t bpf_dummy_write(struct file *filp, const char __user *buf,
 	return -EINVAL;
 }
 
+static int bpf_map_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	struct bpf_map *map = file->private_data;
+
+	if (!(vma->vm_flags & VM_SHARED) || !map->ops->map_mmap)
+		return -EINVAL;
+	vma->vm_flags |= VM_DONTEXPAND | VM_DONTDUMP;
+	return map->ops->map_mmap(map, vma);
+}
+
+static unsigned int bpf_map_poll(struct file *file, poll_table *wait)
+{
+	struct bpf_map *map = file->private_data;
+
+	return map->ops->map_poll ? map->ops->map_poll(map, file, wait) : DEFAULT_POLLMASK;
+}
+
 const struct file_operations bpf_map_fops = {
 #ifdef CONFIG_PROC_FS
 	.show_fdinfo	= bpf_map_show_fdinfo,
 #endif
 	.release	= bpf_map_release,
+	.mmap		= bpf_map_mmap,
+	.poll		= bpf_map_poll,
 	.read		= bpf_dummy_read,
 	.write		= bpf_dummy_write,
 };
@@ -300,9 +321,11 @@ static int bpf_obj_name_cpy(char *dst, const char *src)
 {
 	const char *end = src + BPF_OBJ_NAME_LEN;
 
-	/* Copy all isalnum() and '_' char */
+	/* Copy all isalnum(), '_' and '.' char; libbpf names its global data
+	 * maps like "name.rodata"
+	 */
 	while (src < end && *src) {
-		if (!isalnum(*src) && *src != '_')
+		if (!isalnum(*src) && *src != '_' && *src != '.')
 			return -EINVAL;
 		*dst++ = *src++;
 	}
@@ -317,7 +340,7 @@ static int bpf_obj_name_cpy(char *dst, const char *src)
 	return 0;
 }
 
-#define BPF_MAP_CREATE_LAST_FIELD map_name
+#define BPF_MAP_CREATE_LAST_FIELD map_extra
 /* called via syscall */
 static int map_create(union bpf_attr *attr)
 {
@@ -518,10 +541,10 @@ static int map_lookup_elem(union bpf_attr *attr)
 	} else {
 		rcu_read_lock();
 		ptr = map->ops->map_lookup_elem(map, key);
-		if (ptr)
+		if (!IS_ERR_OR_NULL(ptr))
 			memcpy(value, ptr, value_size);
 		rcu_read_unlock();
-		err = ptr ? 0 : -ENOENT;
+		err = IS_ERR(ptr) ? PTR_ERR(ptr) : (ptr ? 0 : -ENOENT);
 	}
 
 	if (err)
@@ -1039,6 +1062,7 @@ static int bpf_prog_load(union bpf_attr *attr)
 		goto free_prog_sec;
 
 	prog->len = attr->insn_cnt;
+	prog->expected_attach_type = attr->expected_attach_type;
 
 	err = -EFAULT;
 	if (copy_from_user(prog->insns, u64_to_ptr(attr->insns),
@@ -1163,12 +1187,18 @@ static int bpf_prog_attach(const union bpf_attr *attr)
 			bpf_prog_put(prog);
 		cgroup_put(cgrp);
 		break;
+	case BPF_CGROUP_INET_SOCK_RELEASE:
 	case BPF_CGROUP_INET_SOCK_CREATE:
 		prog = bpf_prog_get_type(attr->attach_bpf_fd,
 					 BPF_PROG_TYPE_CGROUP_SOCK);
 		if (IS_ERR(prog))
 			return PTR_ERR(prog);
 
+		if ((prog->expected_attach_type ?: BPF_CGROUP_INET_SOCK_CREATE) !=
+		    attr->attach_type) {
+			bpf_prog_put(prog);
+			return -EINVAL;
+		}
 		cgrp = cgroup_get_from_fd(attr->target_fd);
 		if (IS_ERR(cgrp)) {
 			bpf_prog_put(prog);
@@ -1253,6 +1283,7 @@ static int bpf_prog_detach(const union bpf_attr *attr)
 	case BPF_CGROUP_INET_EGRESS:
 		ptype = BPF_PROG_TYPE_CGROUP_SKB;
 		break;
+	case BPF_CGROUP_INET_SOCK_RELEASE:
 	case BPF_CGROUP_INET_SOCK_CREATE:
 		ptype = BPF_PROG_TYPE_CGROUP_SOCK;
 		break;
@@ -1307,6 +1338,7 @@ static int bpf_prog_query(const union bpf_attr *attr,
 	switch (attr->query.attach_type) {
 	case BPF_CGROUP_INET_INGRESS:
 	case BPF_CGROUP_INET_EGRESS:
+	case BPF_CGROUP_INET_SOCK_RELEASE:
 	case BPF_CGROUP_INET_SOCK_CREATE:
 	case BPF_CGROUP_INET4_BIND:
 	case BPF_CGROUP_INET6_BIND:
@@ -1584,6 +1616,238 @@ static int bpf_obj_get_info_by_fd(const union bpf_attr *attr,
 	return err;
 }
 
+/*
+ * Compatibility BTF loader for old kernels without native BTF support.
+ *
+ * Android's netbpfload requires a valid BTF fd after loading an object when
+ * uname reports >= 4.19 (Revival spoofs 5.10.239). At the same time, full BTF
+ * support (FUNC, FUNC_PROTO, VAR, DATASEC, FLOAT, DECL_TAG, TYPE_TAG, ENUM64)
+ * is not present. Accept only the "old" BTF kinds (<= RESTRICT), which makes
+ * libbpf's FEAT_BTF probe succeed while newer BTF feature probes fail, so
+ * libbpf sanitizes its BTF before uploading it and omits prog BTF/func/line
+ * info from BPF_PROG_LOAD.
+ */
+#define BTF_MAGIC		0xeb9f
+#define BTF_VERSION		1
+#define BTF_KIND_UNKN		0
+#define BTF_KIND_INT		1
+#define BTF_KIND_PTR		2
+#define BTF_KIND_ARRAY		3
+#define BTF_KIND_STRUCT		4
+#define BTF_KIND_UNION		5
+#define BTF_KIND_ENUM		6
+#define BTF_KIND_FWD		7
+#define BTF_KIND_TYPEDEF	8
+#define BTF_KIND_VOLATILE	9
+#define BTF_KIND_CONST		10
+#define BTF_KIND_RESTRICT	11
+#define BTF_KIND_MAX_SUPPORTED	BTF_KIND_RESTRICT
+#define BPF_BTF_MAX_SIZE	(16U * 1024 * 1024)
+
+struct bpf_btf_header {
+	__u16 magic;
+	__u8 version;
+	__u8 flags;
+	__u32 hdr_len;
+	__u32 type_off;
+	__u32 type_len;
+	__u32 str_off;
+	__u32 str_len;
+};
+
+struct bpf_btf_type {
+	__u32 name_off;
+	__u32 info;
+	__u32 size;
+};
+
+static int bpf_btf_validate(const void *data, u32 size)
+{
+	const struct bpf_btf_header *hdr = data;
+	const u8 *base = data;
+	u32 hdr_len, type_off, type_len, str_off, str_len;
+	u32 off, end;
+
+	if (size < sizeof(*hdr))
+		return -EINVAL;
+	if (hdr->magic != BTF_MAGIC || hdr->version != BTF_VERSION ||
+	    hdr->flags != 0)
+		return -EINVAL;
+
+	hdr_len = hdr->hdr_len;
+	if (hdr_len < sizeof(*hdr) || hdr_len > size)
+		return -EINVAL;
+
+	type_off = hdr->type_off;
+	type_len = hdr->type_len;
+	str_off = hdr->str_off;
+	str_len = hdr->str_len;
+
+	if (type_off > size - hdr_len || type_len > size - hdr_len - type_off)
+		return -EINVAL;
+	if (str_off > size - hdr_len || str_len > size - hdr_len - str_off)
+		return -EINVAL;
+	if (str_len == 0 || base[hdr_len + str_off + str_len - 1] != 0)
+		return -EINVAL;
+
+	off = hdr_len + type_off;
+	end = off + type_len;
+	while (off < end) {
+		const struct bpf_btf_type *t;
+		u32 info, kind, vlen, extra;
+
+		if (end - off < sizeof(*t))
+			return -EINVAL;
+
+		t = (const struct bpf_btf_type *)(base + off);
+		info = t->info;
+		kind = (info >> 24) & 0x1f;
+		vlen = info & 0xffff;
+		if (kind == BTF_KIND_UNKN || kind > BTF_KIND_MAX_SUPPORTED)
+			return -EINVAL;
+
+		switch (kind) {
+		case BTF_KIND_INT:
+			extra = 4;
+			break;
+		case BTF_KIND_ARRAY:
+			extra = 12;
+			break;
+		case BTF_KIND_STRUCT:
+		case BTF_KIND_UNION:
+			extra = vlen * 12;
+			break;
+		case BTF_KIND_ENUM:
+			extra = vlen * 8;
+			break;
+		case BTF_KIND_PTR:
+		case BTF_KIND_FWD:
+		case BTF_KIND_TYPEDEF:
+		case BTF_KIND_VOLATILE:
+		case BTF_KIND_CONST:
+		case BTF_KIND_RESTRICT:
+			extra = 0;
+			break;
+		default:
+			return -EINVAL;
+		}
+
+		off += sizeof(*t);
+		if (extra > end - off)
+			return -EINVAL;
+		off += extra;
+	}
+
+	if (off != end)
+		return -EINVAL;
+
+	return 0;
+}
+
+static void bpf_btf_release(struct inode *inode, struct file *file)
+{
+}
+
+static const struct file_operations bpf_btf_fops = {
+	.release	= bpf_btf_release,
+};
+
+#define BPF_BTF_LOAD_LAST_FIELD btf_token_fd
+
+static int bpf_btf_load(const union bpf_attr *attr)
+{
+	void *btf_data;
+	int err;
+
+	if (CHECK_ATTR(BPF_BTF_LOAD))
+		return -EINVAL;
+
+	if (!attr->btf || !attr->btf_size ||
+	    attr->btf_size > BPF_BTF_MAX_SIZE)
+		return -EINVAL;
+	if (attr->btf_log_size && !attr->btf_log_buf)
+		return -EINVAL;
+
+	btf_data = memdup_user(u64_to_user_ptr(attr->btf), attr->btf_size);
+	if (IS_ERR(btf_data))
+		return PTR_ERR(btf_data);
+
+	err = bpf_btf_validate(btf_data, attr->btf_size);
+	kfree(btf_data);
+	if (err)
+		return err;
+
+	return anon_inode_getfd("bpf-btf", &bpf_btf_fops, NULL,
+				O_RDWR | O_CLOEXEC);
+}
+
+/* Raw tracepoints are accepted so that programs of this type can load, but
+ * this 3.18 kernel has no raw tracepoint probes: the program is never run.
+ */
+static int bpf_raw_tp_release(struct inode *inode, struct file *file)
+{
+	bpf_prog_put(file->private_data);
+	return 0;
+}
+
+static const struct file_operations bpf_raw_tp_fops = {
+	.release	= bpf_raw_tp_release,
+};
+
+#define BPF_RAW_TRACEPOINT_OPEN_LAST_FIELD raw_tracepoint.prog_fd
+
+static int bpf_raw_tracepoint_open(const union bpf_attr *attr)
+{
+	struct bpf_prog *prog;
+	char name[64];
+	int fd;
+
+	if (CHECK_ATTR(BPF_RAW_TRACEPOINT_OPEN))
+		return -EINVAL;
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (strncpy_from_user(name, u64_to_ptr(attr->raw_tracepoint.name),
+			      sizeof(name) - 1) < 0)
+		return -EFAULT;
+	name[sizeof(name) - 1] = 0;
+	if (!name[0])
+		return -EINVAL;
+
+	prog = bpf_prog_get(attr->raw_tracepoint.prog_fd);
+	if (IS_ERR(prog))
+		return PTR_ERR(prog);
+	if (prog->type != BPF_PROG_TYPE_RAW_TRACEPOINT) {
+		bpf_prog_put(prog);
+		return -EINVAL;
+	}
+
+	fd = anon_inode_getfd("bpf-raw-tp", &bpf_raw_tp_fops, prog,
+			      O_CLOEXEC);
+	if (fd < 0)
+		bpf_prog_put(prog);
+	return fd;
+}
+
+/* Maps cannot be made read-only from user space here: accepted and ignored so
+ * that libbpf can freeze its .rodata map.
+ */
+#define BPF_MAP_FREEZE_LAST_FIELD map_fd
+
+static int map_freeze(const union bpf_attr *attr)
+{
+	struct bpf_map *map;
+	struct fd f;
+
+	if (CHECK_ATTR(BPF_MAP_FREEZE))
+		return -EINVAL;
+	f = fdget(attr->map_fd);
+	map = __bpf_map_get(f);
+	if (IS_ERR(map))
+		return PTR_ERR(map);
+	fdput(f);
+	return 0;
+}
+
 SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, size)
 {
 	union bpf_attr attr;
@@ -1670,6 +1934,15 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 		break;
 	case BPF_OBJ_GET_INFO_BY_FD:
 		err = bpf_obj_get_info_by_fd(&attr, uattr);
+		break;
+	case BPF_BTF_LOAD:
+		err = bpf_btf_load(&attr);
+		break;
+	case BPF_RAW_TRACEPOINT_OPEN:
+		err = bpf_raw_tracepoint_open(&attr);
+		break;
+	case BPF_MAP_FREEZE:
+		err = map_freeze(&attr);
 		break;
 	default:
 		err = -EINVAL;
