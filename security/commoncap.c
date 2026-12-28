@@ -914,6 +914,15 @@ int cap_task_prctl(int option, unsigned long arg2, unsigned long arg3,
 
 	switch (option) {
 	case PR_CAPBSET_READ:
+		/*
+		 * Android 17's native zygote asks about every capability it
+		 * knows, up to CAP_CHECKPOINT_RESTORE (40), and aborts on an
+		 * error. A capability this kernel lacks is never in the set.
+		 */
+		if (arg2 > CAP_LAST_CAP && arg2 <= 40 &&
+		    (!strcmp(current->comm, "zygote_next") ||
+		     !strcmp(current->comm, "zygote-child")))
+			return 0;
 		if (!cap_valid(arg2))
 			return -EINVAL;
 		return !!cap_raised(old->cap_bset, arg2);

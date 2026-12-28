@@ -710,8 +710,12 @@ __SYSCALL(__NR_bpf, sys_bpf)
 #define __NR_execveat 281
 __SC_COMP(__NR_execveat, sys_execveat, compat_sys_execveat)
 
+/* number as in mainline; the ones in between are not implemented (-ENOSYS) */
+#define __NR_close_range 436
+__SYSCALL(__NR_close_range, sys_close_range)
+
 #undef __NR_syscalls
-#define __NR_syscalls 282
+#define __NR_syscalls 437
 
 /*
  * All syscalls below here should go away really,

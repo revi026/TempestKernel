@@ -51,6 +51,8 @@
 #define MADV_DONTDUMP   16		/* Explicity exclude from the core dump,
 					   overrides the coredump filter bits */
 #define MADV_DODUMP	17		/* Clear the MADV_DONTDUMP flag */
+#define MADV_WIPEONFORK	18		/* Zero this range in each child */
+#define MADV_KEEPONFORK	19		/* Restore normal fork inheritance */
 
 /* compatibility flags */
 #define MAP_FILE	0

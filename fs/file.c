@@ -610,6 +610,53 @@ out_unlock:
 	return -EBADF;
 }
 
+#define CLOSE_RANGE_UNSHARE	(1U << 1)
+#define CLOSE_RANGE_CLOEXEC	(1U << 2)
+
+/*
+ * close_range(2) as in Linux 5.11. Android 17's posix_spawn() needs it for
+ * POSIX_SPAWN_CLOEXEC_DEFAULT: without it netd cannot start dnsmasq and every
+ * hotspot stops as soon as it has an upstream.
+ */
+SYSCALL_DEFINE3(close_range, unsigned int, fd, unsigned int, max_fd,
+		unsigned int, flags)
+{
+	struct files_struct *files;
+	struct fdtable *fdt;
+	unsigned int last;
+
+	if (flags & ~(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC))
+		return -EINVAL;
+	if (fd > max_fd)
+		return -EINVAL;
+
+	if (flags & CLOSE_RANGE_UNSHARE) {
+		struct files_struct *displaced;
+		int error = unshare_files(&displaced);
+
+		if (error)
+			return error;
+		if (displaced)
+			put_files_struct(displaced);
+	}
+	files = current->files;
+
+	spin_lock(&files->file_lock);
+	fdt = files_fdtable(files);
+	last = min(max_fd, fdt->max_fds - 1);
+	if ((flags & CLOSE_RANGE_CLOEXEC) && fd <= last)
+		bitmap_set(fdt->close_on_exec, fd, last - fd + 1);
+	spin_unlock(&files->file_lock);
+	if (flags & CLOSE_RANGE_CLOEXEC)
+		return 0;
+
+	for (; fd <= last; fd++) {
+		__close_fd(files, fd);
+		cond_resched();
+	}
+	return 0;
+}
+
 void do_close_on_exec(struct files_struct *files)
 {
 	unsigned i;
