@@ -60,6 +60,22 @@ static const char KERNEL_SU_RC[] =
 	"    disabled\n"
 	"\n"
 
+	/* starts that never reach sys.boot_completed are counted; the third one
+	 * goes to recovery. Before post-fs-data nothing can be written.
+	 */
+	"on post-fs-data\n"
+	"    exec -- /system/bin/sh -c \"mkdir -p /data/adb/tempest; echo x >> /data/adb/tempest/bootfail; "
+	"find /data/adb/tempest -name bootfail -size +4c | grep -q . && "
+	"{ : > /data/adb/tempest/bootfail; setprop tempest.bootloop 1; }; true\"\n"
+	"\n"
+	"on property:tempest.bootloop=1\n"
+	"    setprop tempest.bootloop 0\n"
+	"    setprop sys.powerctl reboot,recovery\n"
+	"\n"
+	"on property:sys.boot_completed=1\n"
+	"    exec -- /system/bin/rm -f /data/adb/tempest/bootfail\n"
+	"\n"
+
 	TEMPEST_RESCUE_RC
 	"\n"
 
