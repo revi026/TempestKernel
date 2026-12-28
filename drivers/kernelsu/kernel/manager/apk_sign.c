@@ -435,19 +435,36 @@ int get_pkg_from_apk_path(char *pkg, const char *path)
 	return 0;
 }
 
+/* This driver speaks the interface of the official KernelSU, so only its manager
+ * is of use, and only that one is trusted: whoever holds an accepted key can hand
+ * out root on every phone with this kernel.
+ */
+#define KSU_OFFICIAL_MANAGER_PACKAGE "me.weishu.kernelsu"
+#define KSU_OFFICIAL_SIZE 0x033b
+#define KSU_OFFICIAL_HASH "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6"
+#ifdef CONFIG_TEMPEST_DEBUG
+/* the manager of the backslashxx fork, still installed on the developer's phone */
+#define KSU_FORK_SIZE 0x0363
+#define KSU_FORK_HASH "4359c171f32543394cbc23ef908c4bb94cad7c8087002ba164c8230948c21549"
+#endif
+
 bool is_manager_apk(char *path)
 {
-#ifdef KSU_MANAGER_PACKAGE
 	char pkg[KSU_MAX_PACKAGE_NAME];
+
 	if (get_pkg_from_apk_path(pkg, path) < 0) {
 		pr_err("Failed to get package name from apk path: %s\n", path);
 		return false;
 	}
-
-	// pkg is `<real package>`
-	if (strncmp(pkg, KSU_MANAGER_PACKAGE, sizeof(KSU_MANAGER_PACKAGE))) {
+	if (strncmp(pkg, KSU_OFFICIAL_MANAGER_PACKAGE,
+		    sizeof(KSU_OFFICIAL_MANAGER_PACKAGE)))
 		return false;
-	}
+
+	if (check_v2_signature(path, KSU_OFFICIAL_SIZE, KSU_OFFICIAL_HASH))
+		return true;
+#ifdef CONFIG_TEMPEST_DEBUG
+	if (check_v2_signature(path, KSU_FORK_SIZE, KSU_FORK_HASH))
+		return true;
 #endif
-	return check_v2_signature(path, EXPECTED_MANAGER_SIZE, EXPECTED_MANAGER_HASH);
+	return false;
 }

@@ -8,6 +8,9 @@
 #include "uapi/supercall.h"
 #include "supercall/internal.h"
 #include "arch.h" // IWYU pragma: keep
+#include <linux/kallsyms.h>
+#include <linux/string.h>
+#include <linux/uaccess.h>
 #include "policy/allowlist.h"
 #include "policy/feature.h"
 #include "klog.h" // IWYU pragma: keep
@@ -19,6 +22,7 @@
 #include "infra/file_wrapper.h"
 #include "hook/hook_manager.h"
 #include "policy/app_profile.h"
+#include "policy/uid_policy.h"
 #include "supercall/supercall.h"
 
 #include "tiny_sulog.h"
@@ -32,6 +36,109 @@ static int do_grant_root(void __user *arg)
     pr_info("allow root for: %d\n", current_uid().val);
     escape_with_root_profile();
 
+	return 0;
+}
+
+static int do_get_info_legacy(void __user *arg)
+{
+	struct ksu_get_info_legacy_cmd cmd = {.version = KERNEL_SU_VERSION, .flags = 0};
+
+	if (ksuver_override) {
+		cmd.version = ksuver_override;
+	}
+
+#ifdef MODULE
+	cmd.flags |= KSU_GET_INFO_FLAG_LKM;
+#endif
+
+	if (is_manager()) {
+		cmd.flags |= KSU_GET_INFO_FLAG_MANAGER;
+	}
+	if (ksu_late_loaded) {
+		cmd.flags |= KSU_GET_INFO_FLAG_LATE_LOAD;
+	}
+	cmd.features = KSU_FEATURE_MAX;
+
+	if (copy_to_user(arg, &cmd, sizeof(cmd))) {
+		pr_err("get_version_legacy: copy_to_user failed\n");
+		return -EFAULT;
+	}
+
+	return 0;
+}
+
+static int do_get_sulog_fd(void __user *arg)
+{
+	struct ksu_get_sulog_fd_cmd cmd;
+
+	if (copy_from_user(&cmd, arg, sizeof(cmd))) {
+		return -EFAULT;
+	}
+	if (cmd.flags) {
+		return -EINVAL;
+	}
+	/* this driver has no fd based su log (its sulog feature id is not
+	 * registered either), so the official manager sees it as unsupported
+	 */
+	return -EOPNOTSUPP;
+}
+
+/* Resolve symbols of the running kernel image (exported or not) one by one with
+ * kallsyms; root only. A name that is missing or too long gets address 0.
+ */
+static int do_lookup_symbols(void __user *arg)
+{
+	struct ksu_lookup_symbols_cmd cmd;
+	const u64 __user *unames;
+	u64 __user *uaddrs;
+	int found = 0;
+	u32 i;
+
+	if (copy_from_user(&cmd, arg, sizeof(cmd))) {
+		return -EFAULT;
+	}
+	if (cmd.flags) {
+		return -EINVAL;
+	}
+	if (!cmd.count || cmd.count > KSU_LOOKUP_SYMBOLS_MAX) {
+		return -EINVAL;
+	}
+
+	unames = (const u64 __user *)(uintptr_t)cmd.names;
+	uaddrs = (u64 __user *)(uintptr_t)cmd.addrs;
+	for (i = 0; i < cmd.count; i++) {
+		u64 uname;
+		u64 addr = 0;
+		char *name;
+
+		if (get_user(uname, unames + i)) {
+			return -EFAULT;
+		}
+		name = strndup_user((const char __user *)(uintptr_t)uname,
+				    KSYM_NAME_LEN);
+		if (IS_ERR(name)) {
+			if (PTR_ERR(name) != -EINVAL) {
+				return PTR_ERR(name);
+			}
+		} else {
+			if (*name) {
+				addr = kallsyms_lookup_name(name);
+			}
+			kfree(name);
+		}
+		if (put_user(addr, uaddrs + i)) {
+			return -EFAULT;
+		}
+		if (addr) {
+			found++;
+		}
+	}
+	return found;
+}
+
+static int do_disable_escape_to_root(void __user *arg)
+{
+	set_thread_flag(TIF_KSU_DISABLE_ESCAPE_WITH_ROOT);
 	return 0;
 }
 
@@ -54,6 +161,7 @@ static int do_get_info(void __user *arg)
 		cmd.flags |= KSU_GET_INFO_FLAG_LATE_LOAD;
 	}
 	cmd.features = KSU_FEATURE_MAX;
+	cmd.uapi_version = KERNEL_SU_UAPI_VERSION;
 
 	if (copy_to_user(arg, &cmd, sizeof(cmd))) {
 		pr_err("get_version: copy_to_user failed\n");
@@ -65,6 +173,7 @@ static int do_get_info(void __user *arg)
 
 static int do_report_event(void __user *arg)
 {
+	static bool services_started = false;
 	struct ksu_report_event_cmd cmd;
 
 	if (copy_from_user(&cmd, arg, sizeof(cmd))) {
@@ -74,6 +183,8 @@ static int do_report_event(void __user *arg)
 	switch (cmd.event) {
 	case EVENT_POST_FS_DATA: {
 		static bool post_fs_data_lock = false;
+
+		services_started = false;
 		if (!post_fs_data_lock) {
 			post_fs_data_lock = true;
 			if (ksu_late_loaded) {
@@ -103,6 +214,15 @@ static int do_report_event(void __user *arg)
 		on_module_mounted();
 		break;
 	}
+	case EVENT_SERVICES: {
+		if (services_started) {
+			pr_info("services already started, skipping\n");
+			return 0;
+		}
+		services_started = true;
+		pr_info("services triggered\n");
+		return 1;
+	}
 	default:
 		break;
 	}
@@ -119,6 +239,14 @@ static int do_set_sepolicy(void __user *arg)
 	}
 
 	return handle_sepolicy((void __user *)cmd.data, cmd.data_len);
+}
+
+/* the rescue through fastbootd belongs to devices with a boot image v3 or later */
+static int do_check_fastbootd(void __user *arg)
+{
+	struct ksu_check_fastbootd_cmd cmd = { .requested = 0 };
+
+	return copy_to_user(arg, &cmd, sizeof(cmd)) ? -EFAULT : 0;
 }
 
 static int do_check_safemode(void __user *arg)
@@ -752,6 +880,48 @@ static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
         .name = "GET_INFO",
         .handler = do_get_info,
         .perm_check = always_allow
+    },
+    {
+        .cmd = KSU_IOCTL_GET_INFO_LEGACY,
+        .name = "GET_INFO_LEGACY",
+        .handler = do_get_info_legacy,
+        .perm_check = always_allow
+    },
+    {
+        .cmd = KSU_IOCTL_GET_SULOG_FD,
+        .name = "GET_SULOG_FD",
+        .handler = do_get_sulog_fd,
+        .perm_check = only_root
+    },
+    {
+        .cmd = KSU_IOCTL_DISABLE_ESCAPE_TO_ROOT,
+        .name = "DISABLE_ESCAPE_TO_ROOT",
+        .handler = do_disable_escape_to_root,
+        .perm_check = only_root
+    },
+    {
+        .cmd = KSU_IOCTL_CHECK_FASTBOOTD,
+        .name = "CHECK_FASTBOOTD",
+        .handler = do_check_fastbootd,
+        .perm_check = only_root
+    },
+    {
+        .cmd = KSU_IOCTL_GET_UID_POLICY_SNAPSHOT,
+        .name = "GET_UID_POLICY_SNAPSHOT",
+        .handler = ksu_uid_policy_get_snapshot,
+        .perm_check = manager_or_root
+    },
+    {
+        .cmd = KSU_IOCTL_GET_UID_POLICY_EVENT_FD,
+        .name = "GET_UID_POLICY_EVENT_FD",
+        .handler = ksu_uid_policy_get_event_fd,
+        .perm_check = manager_or_root
+    },
+    {
+        .cmd = KSU_IOCTL_LOOKUP_SYMBOLS,
+        .name = "LOOKUP_SYMBOLS",
+        .handler = do_lookup_symbols,
+        .perm_check = only_root
     },
 	{
         .cmd = KSU_IOCTL_REPORT_EVENT,

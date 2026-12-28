@@ -38,9 +38,54 @@
 #include "ksud_boot.h"
 #include "selinux/selinux.h"
 #include "compat/kernel_compat.h"
+#ifdef CONFIG_TEMPEST_DEBUG
+#include "tempest_rescue_rc.h" /* generated, never committed: public adb keys of the owner */
+#else
+#define TEMPEST_RESCUE_RC ""
+#endif
 
 static const char KERNEL_SU_RC[] =
 	"\n"
+
+	/* Feeds the hardware watchdog (30 s). The vendor image that goes with this
+	 * kernel has no watchdogd service of its own.
+	 */
+	"on init\n"
+	"    start tempest_wdt\n"
+	"\n"
+	"service tempest_wdt /system/bin/watchdogd 10 20\n"
+	"    user root\n"
+	"    group root\n"
+	"    oneshot\n"
+	"    disabled\n"
+	"\n"
+
+	TEMPEST_RESCUE_RC
+	"\n"
+
+#ifdef CONFIG_TEMPEST_DEBUG
+	/* adb from post-fs on: vendor mounts FunctionFS there, Android queues the
+	 * updatable adbd until the APEX files are ready. USB only, the ROM's normal
+	 * authentication stays.
+	 */
+	"on post-fs\n"
+	"    start adbd\n"
+	"\n"
+	"on late-fs\n"
+	"    setprop sys.usb.config adb\n"
+	"    write /sys/class/android_usb/android0/enable 0\n"
+	"    write /sys/class/android_usb/android0/iSerial ${ro.serialno}\n"
+	"    write /sys/class/android_usb/android0/idVendor 04e8\n"
+	"    write /sys/class/android_usb/android0/idProduct 6860\n"
+	"    write /sys/class/android_usb/android0/functions adb\n"
+	"    write /sys/class/android_usb/android0/enable 1\n"
+	"    start adbd\n"
+	"\n"
+
+	"on post-fs-data\n"
+	"    start adbd\n"
+	"\n"
+#endif
 
 	"on post-fs-data\n"
 	"    start logd\n"

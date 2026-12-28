@@ -142,6 +142,11 @@ int escape_with_root_profile(void)
     struct root_profile profile;
 	struct user_struct *new_user;
 
+	if (test_thread_flag(TIF_KSU_DISABLE_ESCAPE_WITH_ROOT)) {
+		pr_warn("TIF_KSU_DISABLE_ESCAPE_WITH_ROOT found, don't escape!\n");
+		return 0;
+	}
+
 	cred = prepare_creds();
 	if (!cred) {
 		pr_warn("prepare_creds failed!\n");
@@ -213,6 +218,10 @@ int escape_with_root_profile(void)
 	commit_creds(cred);
 
 	disable_seccomp();
+
+	if (profile.flags & FLAG_KSU_NO_NEW_PRIVS) {
+		set_thread_flag(TIF_KSU_DISABLE_ESCAPE_WITH_ROOT);
+	}
 
 #ifdef KSU_KPROBES_HOOK
 	struct task_struct *p = current;

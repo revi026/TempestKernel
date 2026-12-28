@@ -31,17 +31,52 @@ struct ksu_become_daemon_cmd {
 DECLARE(__u32, EVENT_POST_FS_DATA, 1);
 DECLARE(__u32, EVENT_BOOT_COMPLETED, 2);
 DECLARE(__u32, EVENT_MODULE_MOUNTED, 3);
+/* UAPI 5: the result of the report is 1 (start the services stage) or 0 (skip) */
+DECLARE(__u32, EVENT_SERVICES, 4);
+
+/* Kernel side of the official KernelSU v3.3.2 uapi (same ioctl numbers and
+ * structures), so that its manager and ksud accept this driver
+ */
+/* 6 adds KSU_IOCTL_LOOKUP_SYMBOLS and KSU_GET_INFO_FLAG_PREINIT
+ * 7 adds uid policy snapshots and change notifications (manager and ksud v3.3.2)
+ */
+DECLARE(__u32, KERNEL_SU_UAPI_VERSION, 7);
 
 DECLARE(__u32, KSU_GET_INFO_FLAG_LKM, (1U << 0));
 DECLARE(__u32, KSU_GET_INFO_FLAG_MANAGER, (1U << 1));
 DECLARE(__u32, KSU_GET_INFO_FLAG_LATE_LOAD, (1U << 2));
 DECLARE(__u32, KSU_GET_INFO_FLAG_PR_BUILD, (1U << 3));
+DECLARE(__u32, KSU_GET_INFO_FLAG_BUNDLED, (1U << 4));
+/* the preinit runner would run module preinit actions on boot: never set here */
+DECLARE(__u32, KSU_GET_INFO_FLAG_PREINIT, (1U << 5));
 
 struct ksu_get_info_cmd {
     __u32 version; /* Output: KERNEL_SU_VERSION */
     __u32 flags; /* Output: KSU_GET_INFO_FLAG_* bits */
     __u32 features; /* Output: max feature ID supported */
+    __u32 uapi_version; /* Output: KERNEL_SU_UAPI_VERSION */
 };
+
+/* what KSU_IOCTL_GET_INFO_LEGACY returns (the old 12 byte layout) */
+struct ksu_get_info_legacy_cmd {
+    __u32 version;
+    __u32 flags;
+    __u32 features;
+};
+
+struct ksu_get_sulog_fd_cmd {
+    __u32 flags; /* Input: reserved, must be 0 */
+};
+
+/* Batch kernel symbol lookup; returns how many were found, a missing symbol gets 0 */
+struct ksu_lookup_symbols_cmd {
+    __aligned_u64 names; /* Input: user pointer to `count` user pointers to null-terminated names */
+    __aligned_u64 addrs; /* Output: user pointer to `count` __u64 symbol addresses */
+    __u32 count; /* Input: number of symbols, at most KSU_LOOKUP_SYMBOLS_MAX */
+    __u32 flags; /* Input: reserved, must be 0 */
+};
+
+DECLARE(__u32, KSU_LOOKUP_SYMBOLS_MAX, 1024);
 
 struct ksu_report_event_cmd {
     __u32 event; /* Input: EVENT_POST_FS_DATA, EVENT_BOOT_COMPLETED, etc. */
@@ -70,6 +105,44 @@ struct ksu_sepolicy_cmd_hdr {
 
 struct ksu_check_safemode_cmd {
     __u8 in_safe_mode; /* Output: true if in safe mode, false otherwise */
+};
+
+struct ksu_check_fastbootd_cmd {
+    __u8 requested; /* Output: true if fastbootd rescue was requested; never here */
+};
+
+/* UID grants do not include checks that depend on a particular process. */
+struct ksu_uid_policy {
+    __u32 uid;
+    __u8 allow_su; /* Effective UID grant */
+    __u8 umount_modules; /* Effective module unmount policy */
+    __u16 reserved;
+};
+
+/* All recorded UIDs except the default profile at UID 9999. On ENOSPC the count
+ * and the metadata are returned without any entries.
+ */
+struct ksu_get_uid_policy_snapshot_cmd {
+    __aligned_u64 entries; /* Input: pointer to ksu_uid_policy array */
+    __aligned_u64 generation; /* Output: snapshot generation */
+    __u32 capacity; /* Input: array capacity in entries */
+    __u32 count; /* Output: required entry count */
+    __u32 manager_appid; /* Output: 0xffffffff if no manager */
+    __u8 default_umount_modules; /* Output: default for ordinary unrecorded UIDs */
+    __u8 reserved[3]; /* Input: must be 0; output: 0 */
+};
+
+/* Returns a CLOEXEC fd: POLLIN when the generation has changed, read gives one
+ * ksu_uid_policy_event.
+ */
+struct ksu_get_uid_policy_event_fd_cmd {
+    __aligned_u64 generation; /* Input: last snapshot generation, or 0 for an initial event */
+    __u32 flags; /* Input: must be 0 */
+    __u32 reserved; /* Input: must be 0 */
+};
+
+struct ksu_uid_policy_event {
+    __aligned_u64 generation;
 };
 
 /* deprecated */
@@ -158,7 +231,8 @@ DECLARE(__u8, KSU_UMOUNT_DEL, 2); /* delete entry, strcmp */
 
 /* IOCTL command definitions */
 DECLARE(__u32, KSU_IOCTL_GRANT_ROOT, _IOC(_IOC_NONE, 'K', 1, 0));
-DECLARE(__u32, KSU_IOCTL_GET_INFO, _IOC(_IOC_READ, 'K', 2, 0));
+DECLARE(__u32, KSU_IOCTL_GET_INFO, _IOC(_IOC_READ, 'K', 2, sizeof(struct ksu_get_info_cmd)));
+DECLARE(__u32, KSU_IOCTL_GET_INFO_LEGACY, _IOC(_IOC_READ, 'K', 2, 0));
 DECLARE(__u32, KSU_IOCTL_REPORT_EVENT, _IOC(_IOC_WRITE, 'K', 3, 0));
 DECLARE(__u32, KSU_IOCTL_SET_SEPOLICY, _IOC(_IOC_READ | _IOC_WRITE, 'K', 4, 0));
 DECLARE(__u32, KSU_IOCTL_CHECK_SAFEMODE, _IOC(_IOC_READ, 'K', 5, 0));
@@ -180,6 +254,12 @@ DECLARE(__u32, KSU_IOCTL_MANAGE_MARK, _IOC(_IOC_READ | _IOC_WRITE, 'K', 16, 0));
 DECLARE(__u32, KSU_IOCTL_NUKE_EXT4_SYSFS, _IOC(_IOC_WRITE, 'K', 17, 0));
 DECLARE(__u32, KSU_IOCTL_ADD_TRY_UMOUNT, _IOC(_IOC_WRITE, 'K', 18, 0));
 DECLARE(__u32, KSU_IOCTL_SET_INIT_PGRP, _IO('K', 19));
+DECLARE(__u32, KSU_IOCTL_GET_SULOG_FD, _IOC(_IOC_WRITE, 'K', 20, sizeof(struct ksu_get_sulog_fd_cmd)));
+DECLARE(__u32, KSU_IOCTL_DISABLE_ESCAPE_TO_ROOT, _IO('K', 21));
+DECLARE(__u32, KSU_IOCTL_LOOKUP_SYMBOLS, _IOC(_IOC_WRITE, 'K', 22, sizeof(struct ksu_lookup_symbols_cmd)));
+DECLARE(__u32, KSU_IOCTL_CHECK_FASTBOOTD, _IOC(_IOC_READ, 'K', 23, 0));
+DECLARE(__u32, KSU_IOCTL_GET_UID_POLICY_SNAPSHOT, _IOC(_IOC_READ | _IOC_WRITE, 'K', 24, sizeof(struct ksu_get_uid_policy_snapshot_cmd)));
+DECLARE(__u32, KSU_IOCTL_GET_UID_POLICY_EVENT_FD, _IOC(_IOC_WRITE, 'K', 25, sizeof(struct ksu_get_uid_policy_event_fd_cmd)));
 DECLARE(__u32, KSU_IOCTL_GET_HOOK_MODE, _IOC(_IOC_READ, 'K', 98, 0));
 DECLARE(__u32, KSU_IOCTL_GET_VERSION_TAG, _IOC(_IOC_READ, 'K', 99, 0));
 

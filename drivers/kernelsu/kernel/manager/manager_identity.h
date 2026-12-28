@@ -5,6 +5,8 @@
 #include <linux/types.h>
 #include <linux/sched.h>
 
+#include "policy/uid_policy.h"
+
 #define KSU_INVALID_APPID -1
 #define KSU_PER_USER_RANGE 100000
 
@@ -62,12 +64,18 @@ static inline uid_t ksu_get_manager_appid()
 
 static inline void ksu_set_manager_appid(uid_t appid)
 {
+	if (ksu_manager_appid == appid)
+		return;
 	ksu_manager_appid = appid;
+	ksu_uid_policy_changed();
 }
 
 static inline void ksu_invalidate_manager_uid()
 {
+	if (ksu_manager_appid == KSU_INVALID_APPID)
+		return;
 	ksu_manager_appid = KSU_INVALID_APPID;
+	ksu_uid_policy_changed();
 }
 #endif
 

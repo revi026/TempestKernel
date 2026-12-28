@@ -22,17 +22,19 @@
 #include <linux/compiler_types.h>
 #endif
 
+#include "uapi/supercall.h" /* before ksu.h, which defines the EVENT_ names as macros */
 #include "klog.h" // IWYU pragma: keep
 #include "ksu.h"
 #include "runtime/ksud_boot.h"
 #include "selinux/selinux.h"
 #include "policy/allowlist.h"
+#include "policy/uid_policy.h"
 #include "manager/manager_identity.h"
 #include "infra/su_mount_ns.h"
 #include "compat/kernel_compat.h"
 
 #define FILE_MAGIC 0x7f4b5355 // ' KSU', u32
-#define FILE_FORMAT_VERSION 3 // u32
+#define FILE_FORMAT_VERSION 4 // u32
 
 #define KSU_APP_PROFILE_PRESERVE_UID 9999 // NOBODY_UID
 #define KSU_DEFAULT_SELINUX_DOMAIN "u:r:" KERNEL_SU_DOMAIN ":s0"
@@ -313,7 +315,55 @@ out:
 
 out_unlock:
     mutex_unlock(&allowlist_mutex);
+    if (!result)
+        ksu_uid_policy_changed();
     return result;
+}
+
+/* interface 7: the effective rule of every recorded uid, and their generation */
+int ksu_get_uid_policy_snapshot(struct ksu_get_uid_policy_snapshot_cmd *cmd,
+                                struct ksu_uid_policy *entries)
+{
+    struct perm_data *p;
+    u32 count = 0;
+
+    mutex_lock(&allowlist_mutex);
+    cmd->generation = ksu_uid_policy_generation();
+    list_for_each_entry (p, &allow_list, list) {
+        uid_t uid = p->profile.current_uid;
+        struct perm_data *q;
+        bool seen = false;
+
+        if (uid == KSU_APP_PROFILE_PRESERVE_UID)
+            continue;
+        /* packages can share a uid: one entry per uid, the first one found */
+        list_for_each_entry (q, &allow_list, list) {
+            if (q == p)
+                break;
+            if (q->profile.current_uid == uid) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen)
+            continue;
+        if (count < cmd->capacity) {
+            entries[count].uid = uid;
+            entries[count].allow_su = __ksu_is_allow_uid(uid);
+            entries[count].umount_modules = ksu_uid_should_umount(uid);
+        }
+        count++;
+    }
+    cmd->manager_appid = ksu_is_manager_appid_valid() ? ksu_get_manager_appid() : 0xffffffffU;
+#ifdef CONFIG_KSU_DISABLE_POLICY
+    cmd->default_umount_modules = true;
+#else
+    cmd->default_umount_modules = default_non_root_profile.umount_modules;
+#endif
+    mutex_unlock(&allowlist_mutex);
+
+    cmd->count = count;
+    return count > cmd->capacity ? -ENOSPC : 0;
 }
 
 bool __ksu_is_allow_uid(uid_t uid)
@@ -498,6 +548,19 @@ void ksu_persistent_allow_list(void)
     schedule_work(&ksu_save_allow_list_work);
 }
 
+#define KSU_APP_PROFILE_SIZE_PRE_V4 776
+
+/* bring a profile read from an older file up to the current layout; a v2
+ * profile keeps version 2 so that profile_valid() still migrates its domain
+ */
+static void migrate_profile(u32 file_version, struct app_profile *profile)
+{
+	if (file_version < 4 && profile->allow_su)
+		profile->rp_config.profile.flags = FLAG_KSU_NO_NEW_PRIVS;
+	if (file_version != 2)
+		profile->version = KSU_APP_PROFILE_VER;
+}
+
 void ksu_load_allow_list()
 {
 #ifdef CONFIG_KSU_DISABLE_POLICY
@@ -509,6 +572,8 @@ void ksu_load_allow_list()
 	struct file *fp = NULL;
 	u32 magic;
 	u32 version;
+	size_t app_profile_size;
+	bool migrated = false;
 
 #ifdef CONFIG_KSU_DEBUG
 	// always allow adb shell by default
@@ -534,26 +599,45 @@ void ksu_load_allow_list()
 		goto exit;
 	}
 
+	if (version < 2 || version > KSU_APP_PROFILE_VER) {
+		pr_err("invalid allowlist version: %d\n", version);
+		goto exit;
+	}
+
 	pr_info("allowlist version: %d\n", version);
+
+	/* files before v4 hold 776 byte records (no root_profile.flags) */
+	app_profile_size = version < KSU_APP_PROFILE_VER ? KSU_APP_PROFILE_SIZE_PRE_V4 :
+							   sizeof(struct app_profile);
 
 	while (true) {
 		struct app_profile profile;
 
-		ret = ksu_kernel_read_compat(fp, &profile, sizeof(profile), &off);
+		memset(&profile, 0, sizeof(profile));
+		ret = ksu_kernel_read_compat(fp, &profile, app_profile_size, &off);
 
-		if (ret <= 0) {
-			pr_info("load_allow_list read err: %zd\n", ret);
+		if (ret != app_profile_size) {
+			if (ret != 0)
+				pr_info("load_allow_list read err: %zd\n", ret);
 			break;
 		}
+
+		migrate_profile(version, &profile);
 
         pr_info("load_allow_uid, name: %s, uid: %d, allow: %d\n", profile.key,
                 profile.current_uid, profile.allow_su);
         ksu_set_app_profile(&profile);
     }
 
+	/* an older file is written back in the current format */
+	if (version < KSU_APP_PROFILE_VER)
+		migrated = true;
+
 exit:
 	ksu_show_allow_list();
 	filp_close(fp, 0);
+	if (migrated)
+		ksu_persistent_allow_list();
 }
 
 void ksu_prune_allowlist(bool (*is_uid_valid)(uid_t, char *, void *),
@@ -589,6 +673,7 @@ void ksu_prune_allowlist(bool (*is_uid_valid)(uid_t, char *, void *),
     mutex_unlock(&allowlist_mutex);
 
     if (modified) {
+        ksu_uid_policy_changed();
         smp_mb();
         ksu_persistent_allow_list();
     }
