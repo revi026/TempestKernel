@@ -248,9 +248,7 @@ static int mip4_tk_cpuidle_muic_notification(struct notifier_block *nb,
 int mip4_tk_enable(struct mip4_tk_info *info)
 {
 	if (info->enabled) {
-		input_err(true, &info->client->dev,
-			"%s [ERROR] device already enabled\n", __func__);
-
+		/* enabling twice is harmless, not an error */
 		goto EXIT;
 	}
 

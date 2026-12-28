@@ -346,6 +346,26 @@ static void ffs_function_enable(struct android_usb_function *f)
 
 	config->enabled = true;
 
+#ifdef CONFIG_TEMPEST_DEBUG
+	/* DWC3 may already be presenting an empty configuration at VBUS
+	 * detection. Drop the pullup once for the first standalone FFS
+	 * setup. The normal enable path reconnects after descriptors arrive.
+	 */
+	if (list_is_singular(&dev->enabled_functions) && !dev->cdev->config) {
+		static bool did_disconnect;
+
+		if (!did_disconnect) {
+			int ret = usb_gadget_disconnect(dev->cdev->gadget);
+
+			pr_info("tempest: early FFS disconnect returned %d\n", ret);
+			if (!ret) {
+				did_disconnect = true;
+				msleep(100);
+			}
+		}
+	}
+#endif
+
 	/* Disable the gadget until the function is ready */
 	if (!config->opened)
 		android_disable(dev);

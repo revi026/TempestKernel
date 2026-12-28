@@ -55,6 +55,29 @@ config INIT_ENV_ARG_LIMIT
 	  variables passed to init from the kernel command line.
 
 
+config TEMPEST_DEBUG
+	bool "Tempest: build for the developer's own phone"
+	default n
+	help
+	  Adds what must not be on other people's phones: rescue adb keys (from the
+	  generated, never committed tempest_rescue_rc.h), adb from post-fs on,
+	  recovery after a crash, a key combination that cuts charging and the
+	  KernelSU manager of a fork. Say N for anything you give away.
+
+config TEMPEST_BOOT_CPU_MAX
+	int "Tempest: CPU ceiling in kHz until userspace sets one"
+	default 1586000
+	help
+	  The clocks above the stock 1586 MHz are used only after userspace has
+	  written cluster0_max_freq and cluster1_max_freq, so that a chip which
+	  cannot take them still starts.
+
+config TEMPEST_BOOT_GPU_MAX
+	int "Tempest: GPU ceiling in MHz until userspace sets one"
+	default 1001
+	help
+	  As above, for gpu_max_clock in /sys/kernel/gpu.
+
 config CROSS_COMPILE
 	string "Cross-compiler tool prefix"
 	help

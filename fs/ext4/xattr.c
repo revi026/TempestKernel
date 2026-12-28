@@ -829,7 +829,8 @@ ext4_xattr_block_set(handle_t *handle, struct inode *inode,
 				strstr(i->value, "unlabeled")) {
 			SE_LOG("%s : ino(%lu) label set, value : %s.",
 					__func__, inode->i_ino, i->value?i->value:"NuLL");
-			dump_stack();
+			/* the Samsung dump_stack() here printed a full call trace for every
+			 * empty/"unlabeled" label set by restorecon; the SE_LOG line stays */
 			fslog_kmsg_selog(__func__, 12);
 		}			
 	}

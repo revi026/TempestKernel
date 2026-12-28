@@ -177,6 +177,16 @@ static void sec_power_off(void)
 
 static void sec_reboot(enum reboot_mode reboot_mode, const char *cmd)
 {
+#ifdef CONFIG_TEMPEST_DEBUG
+	/* recovery instead of the upload mode or another start that ends the same way */
+	if (cmd && (!strcmp(cmd, "bootloader,bootstrap-apexd-failed") ||
+		    !strcmp(cmd, "bpfloader-failed") ||
+		    !strncmp(cmd, "panic", 5))) {
+		pr_emerg("tempest: %s, rebooting to recovery\n", cmd);
+		cmd = "recovery";
+	}
+#endif
+
 	local_irq_disable();
 
 	pr_emerg("%s (%d, %s)\n", __func__, reboot_mode, cmd ? cmd : "(null)");
