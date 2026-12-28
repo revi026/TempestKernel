@@ -59,9 +59,9 @@ python3 tempest/bootimg.py repack parts --kernel ../tempest-out/arch/arm64/boot/
 Off in every published kernel. It is for a developer's own phone and needs a file with your own adb keys, `drivers/kernelsu/kernel/runtime/tempest_rescue_rc.h`, which is not part of this repository.
 
 ## Credits
-- **Andeveloperlab**: Revival-kernel
-- **furbanoramos21**: the kernel Revival comes from
-- **samsungexynos7870**: Exynos 7870 kernel tree
+- **Andeveloperlab**: [Revival-kernel](https://github.com/Andeveloperlab/Revival-kernel)
+- **furbanoramos21-testing**: [the repository Revival was forked from](https://github.com/furbanoramos21-testing/android_kernel_samsung_exynos7870)
+- **samsungexynos7870**: [the Exynos 7870 kernel tree](https://github.com/samsungexynos7870/android_kernel_samsung_exynos7870) at the start of these forks
 - **boloaimer**: HeroGrace kernel, Mali r30p0 driver
 - **tiann** and the KernelSU developers, **rifsxd**: KernelSU, KernelSU-Next
 - **Jason A. Donenfeld**: WireGuard
