@@ -486,7 +486,8 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
 	if (!policydb_type_isvalid(pol, key.source_type) ||
 	    !policydb_type_isvalid(pol, key.target_type) ||
 	    !policydb_class_isvalid(pol, key.target_class)) {
-		printk(KERN_ERR "SELinux: avtab: invalid type or class\n");
+		pr_err("SELinux: avtab: invalid type or class (source=%u target=%u class=%u policy=%u)\n",
+		       key.source_type, key.target_type, key.target_class, vers);
 		return -EINVAL;
 	}
 
@@ -513,9 +514,13 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
 			printk(KERN_ERR "SELinux: avtab: truncated entry\n");
 			return rc;
 		}
+		/* NLMSG also has a separate driver byte. Treating it as an
+		 * Android M ioctl would misalign all subsequent entries.
+		 */
 		if (avtab_android_m_compat ||
 			    ((xperms.specified != AVTAB_XPERMS_IOCTLFUNCTION) &&
 			    (xperms.specified != AVTAB_XPERMS_IOCTLDRIVER) &&
+			    (xperms.specified != AVTAB_XPERMS_NLMSG) &&
 			    (vers == POLICYDB_VERSION_XPERMS_IOCTL))) {
 			xperms.driver = xperms.specified;
 			if (android_m_compat_optype)
@@ -524,6 +529,8 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
 				xperms.specified = AVTAB_XPERMS_IOCTLFUNCTION;
 			avtab_android_m_compat_set();
 		} else {
+			if (xperms.specified == AVTAB_XPERMS_NLMSG)
+				pr_info_once("SELinux: avtab: reading NLMSG extended permissions\n");
 			rc = next_entry(&xperms.driver, fp, sizeof(u8));
 			if (rc) {
 				printk(KERN_ERR "SELinux: avtab: truncated entry\n");

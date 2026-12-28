@@ -1680,6 +1680,13 @@ static int parse_cgroupfs_options(char *data, struct cgroup_sb_opts *opts)
 			continue;
 		}
 
+		/* Samsung task profiles mount the v1 freezer as "sfreezer"
+		 * and use the standard freezer.state files below it.
+		 */
+#ifdef CONFIG_CGROUP_FREEZER
+		if (!strcmp(token, "sfreezer"))
+			token = "freezer";
+#endif
 		for_each_subsys(ss, i) {
 			if (strcmp(token, ss->legacy_name))
 				continue;

@@ -239,15 +239,16 @@ static inline struct blkcg_gq *pd_to_blkg(struct blkg_policy_data *pd)
  */
 static inline int blkg_path(struct blkcg_gq *blkg, char *buf, int buflen)
 {
-	char *p;
+	int len;
 
-	p = cgroup_path(blkg->blkcg->css.cgroup, buf, buflen);
-	if (!p) {
-		strncpy(buf, "<unavailable>", buflen);
-		return -ENAMETOOLONG;
+	if (buflen <= 0)
+		return -EINVAL;
+	/* kernfs writes at the start of buf and returns the full length. */
+	len = cgroup_path(blkg->blkcg->css.cgroup, buf, buflen);
+	if (len < 0 || len >= buflen) {
+		strlcpy(buf, "<unavailable>", buflen);
+		return len < 0 ? len : -ENAMETOOLONG;
 	}
-
-	memmove(buf, p, buf + buflen - p);
 	return 0;
 }
 

@@ -2792,7 +2792,7 @@ int proc_cpuset_show(struct seq_file *m, struct pid_namespace *ns,
 	css = task_css(tsk, cpuset_cgrp_id);
 	retval = cgroup_path(css->cgroup, buf, PATH_MAX);
 	rcu_read_unlock();
-	if (retval >= PATH_MAX)
+	if (retval < 0 || retval >= PATH_MAX)
 		goto out_free;
 	seq_puts(m, buf);
 	seq_putc(m, '\n');
