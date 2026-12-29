@@ -2072,8 +2072,27 @@ static int selinux_ptrace_access_check(struct task_struct *child,
 
 static int selinux_ptrace_traceme(struct task_struct *parent)
 {
+	u32 sid = task_sid(parent), tsid = current_sid();
+	struct av_decision avd;
+	int rc, rc2;
 
-	return task_has_perm(parent, current, PROCESS__PTRACE);
+	/*
+	 * Refuse what the policy refuses in permissive mode too. Apps with a
+	 * check against debuggers call PTRACE_TRACEME; their parent is the
+	 * zygote, which never waits for them as a tracer. With the request
+	 * granted, the first signal stops the calling thread for good and the
+	 * app hangs. An enforcing system denies zygote -> app, and that is
+	 * what these apps expect.
+	 *
+	 * Only the strict check may be made here: an ordinary one in
+	 * permissive mode enters the permission into the cached decision
+	 * (AVC_CALLBACK_GRANT), and every later check then finds it allowed.
+	 */
+	rc = avc_has_perm_noaudit(sid, tsid, SECCLASS_PROCESS, PROCESS__PTRACE,
+				  AVC_STRICT, &avd);
+	rc2 = avc_audit(sid, tsid, SECCLASS_PROCESS, PROCESS__PTRACE, &avd, rc,
+			NULL);
+	return rc2 ? rc2 : rc;
 }
 
 static int selinux_capget(struct task_struct *target, kernel_cap_t *effective,
