@@ -45,7 +45,20 @@ bool freezing_slow_path(struct task_struct *p)
 	if (test_thread_flag(TIF_MEMDIE))
 		return false;
 
-	if (pm_nosig_freezing || cgroup_freezing(p))
+	if (pm_nosig_freezing)
+		return true;
+
+	/*
+	 * A task frozen by its cgroup must still be able to die. Android
+	 * freezes cached apps and kills them when memory runs short; held
+	 * here they kept all their memory, and /data stayed busy at shutdown.
+	 * A pending SIGKILL counts for the task itself only: seen from
+	 * another CPU the task may still be running in user space, and the
+	 * cgroup must not be reported as frozen then.
+	 */
+	if (cgroup_freezing(p) && !(p->flags & (PF_EXITING | PF_SIGNALED)) &&
+	    (p != current || (!__fatal_signal_pending(p) &&
+			      !(p->signal->flags & SIGNAL_GROUP_EXIT))))
 		return true;
 
 	if (pm_freezing && !(p->flags & PF_KTHREAD))
@@ -66,9 +79,20 @@ bool __refrigerator(bool check_kthr_stop)
 	pr_debug("%s entered refrigerator\n", current->comm);
 
 	for (;;) {
-		set_current_state(TASK_UNINTERRUPTIBLE);
-
+		/*
+		 * SIGKILL ends a cgroup freeze (freezing_slow_path()), so it
+		 * has to wake the task. It does not end the freeze of a system
+		 * suspend: with the signal pending, a killable sleep would
+		 * return at once and this loop would spin. Decided under the
+		 * lock, so that thaw_processes() either is seen here or wakes
+		 * the task.
+		 */
 		spin_lock_irq(&freezer_lock);
+		if (pm_freezing || pm_nosig_freezing)
+			set_current_state(TASK_UNINTERRUPTIBLE);
+		else
+			set_current_state(TASK_KILLABLE);
+
 		current->flags |= PF_FROZEN;
 		if (!freezing(current) ||
 		    (check_kthr_stop && kthread_should_stop()))
