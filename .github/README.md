@@ -6,10 +6,10 @@ Linux 3.18.140 for the SM-G610F (`on7xelte`, Exynos 7870). It is the kernel insi
 
 | | |
 |---|---|
-| Version | v1.0, tag `tempest-v1.0`: the source of the kernel in ColorOS 15 v1.0 beta |
+| Version | v1.0 build 4, tag `tempest-v1.0-build4`: the source of the kernel in ColorOS 15 v1.0 beta |
 | Name on the phone | `3.18.140-Tempest-v1.0` |
 | Tried on | one SM-G610F. SM-G610M and SM-G610Y: not tried |
-| Status | beta. Calls, SMS and mobile data are not tested yet |
+| Status | beta. Calls and SMS work on that phone with one operator. Emergency calls were never tried |
 
 It is made for that ROM. Do not flash it on Samsung's stock firmware.
 
@@ -17,6 +17,8 @@ It is made for that ROM. Do not flash it on Samsung's stock firmware.
 - **BPF for Android 15 and later:** ring buffer, socket storage, mmapable arrays, BTF load, more helpers, atomics in the verifier and the arm64 JIT, socket contexts, tracepoint programs.
 - **System calls and memory:** `close_range`, `MADV_WIPEONFORK`, reading capabilities newer than this kernel.
 - **SELinux and cgroups:** policies with netlink extended permissions, the cgroup layout that current `init` expects.
+- **Frozen apps can be killed:** Android freezes apps in the background. Before, a frozen app that was killed kept its memory, and `/data` stayed busy at every shutdown.
+- **Apps with a check against debuggers:** `PTRACE_TRACEME` is refused as the policy says, also in permissive mode. Before, such apps could hang for good.
 - **exFAT:** the sdFAT driver also answers to the name `exfat`, so Android 15 mounts exFAT cards.
 - **Battery:** charge limit through `batt_full_capacity`.
 - **Clocks:** CPU up to 1794 MHz and GPU up to 1146 MHz. The kernel starts with 1586 and 1001 MHz and goes higher only after the system has asked for it.
@@ -26,7 +28,7 @@ It is made for that ROM. Do not flash it on Samsung's stock firmware.
 
 ## Good to know
 - The program loaders for BPF (`bpfloader`, `netbpfload`, `uprobestatsbpfl`) and `netd` are told that the kernel is 5.10.239, because Android refuses older ones (`kernel/sys.c`). Everything else sees 3.18.140.
-- The built-in command line sets SELinux to permissive.
+- The built-in command line sets SELinux to permissive. `setenforce 1` does not protect the phone either: as in the Revival source, `avc_denied()` in `security/selinux/avc.c` lets ordinary denials through when enforcing. Do not count on SELinux with this kernel.
 - 1794 and 1146 MHz are above Samsung's settings. A chip may not take them.
 
 ## Build
@@ -42,10 +44,10 @@ The configuration is `arch/arm64/configs/tempest_on7xelte_defconfig`. The result
 To compare with the published kernel, check out the tag and set before the build:
 
 ```bash
-export KBUILD_BUILD_USER=revi026 KBUILD_BUILD_VERSION=2 KBUILD_BUILD_TIMESTAMP="Mon Dec 28 17:45:00 +07 2026"
+export KBUILD_BUILD_USER=revi026 KBUILD_BUILD_VERSION=4 KBUILD_BUILD_TIMESTAMP="Tue Dec 29 20:43:17 +07 2026"
 ```
 
-Checked on 2026-12-28 with a fresh clone: `dt.img` is the same byte for byte. `Image` has the same size and differs in 45 of 18,193,176 bytes, all of them build times (one line in the Wi-Fi driver, the dates in the built-in empty initramfs) and the build ID computed from them.
+Checked on 2026-12-30 with a fresh clone: `dt.img` is the same byte for byte. `Image` has the same size and differs in 67 of 18,193,176 bytes, all of them build times (one line in the Wi-Fi driver, the dates in the built-in empty initramfs) and the build ID computed from them.
 
 ### Boot image
 The boot image is `Image`, `dt.img` and a ramdisk (the first stage `init` of a LineageOS 20 build). Take the ramdisk from the boot image of the ROM:

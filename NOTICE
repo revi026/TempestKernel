@@ -62,6 +62,7 @@ Changed by revi026 in December 2026
   kernel/cgroup/cgroup.c
   kernel/cgroup/cpuset.c
   kernel/fork.c
+  kernel/freezer.c
   kernel/sys.c
   kernel/trace/Kconfig
   kernel/trace/bpf_trace.c
@@ -71,11 +72,13 @@ Changed by revi026 in December 2026
   net/core/sock.c
   net/ipv4/af_inet.c
   security/commoncap.c
+  security/selinux/hooks.c
   security/selinux/ss/avtab.c
   security/selinux/ss/avtab.h
   security/selinux/ss/services.c
 
 New, by revi026, December 2026
+  .github/README.md
   arch/arm64/configs/tempest_on7xelte_defconfig
   build_tempest.sh
   drivers/kernelsu/kernel/runtime/.gitignore
