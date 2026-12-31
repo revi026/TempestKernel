@@ -1435,6 +1435,7 @@ struct synaptics_rmi4_data {
 	bool flash_prog_mode;
 	bool irq_enabled;
 	bool touch_stopped;
+	bool stopped_by_pm;
 	bool fingers_on_2d;
 	bool f51_finger;
 	bool sensor_sleep;

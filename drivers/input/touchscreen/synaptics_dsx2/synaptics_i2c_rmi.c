@@ -4490,7 +4490,16 @@ static int synaptics_rmi4_suspend(struct device *dev)
 
 	mutex_lock(&rmi4_data->input_dev->mutex);
 
-	if (rmi4_data->input_dev->users) {
+	/*
+	 * With the screen off the sensor has been switched off already. It
+	 * shares its supply with the panel: started while the panel is dark
+	 * it blocks the bus, every write then waits for five seconds, and the
+	 * watchdog resets the phone in the middle of the resume.
+	 */
+	rmi4_data->stopped_by_pm = rmi4_data->input_dev->users &&
+				   !rmi4_data->touch_stopped;
+
+	if (rmi4_data->stopped_by_pm) {
 #ifdef USE_SENSOR_SLEEP
 		if (rmi4_data->use_deepsleep)
 			synaptics_rmi4_sensor_sleep(rmi4_data);
@@ -4521,7 +4530,8 @@ static int synaptics_rmi4_resume(struct device *dev)
 
 	mutex_lock(&rmi4_data->input_dev->mutex);
 
-	if (rmi4_data->input_dev->users) {
+	if (rmi4_data->stopped_by_pm) {
+		rmi4_data->stopped_by_pm = false;
 #ifdef USE_SENSOR_SLEEP
 		if (rmi4_data->use_deepsleep) {
 			synaptics_rmi4_sensor_wake(rmi4_data);
