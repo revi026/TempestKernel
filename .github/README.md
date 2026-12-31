@@ -6,7 +6,7 @@ Linux 3.18.140 for the SM-G610F (`on7xelte`, Exynos 7870). It is the kernel insi
 
 | | |
 |---|---|
-| Version | v1.0 build 4, tag `tempest-v1.0-build4`: the source of the kernel in ColorOS 15 v1.0 beta |
+| Version | v1.0 build 5, tag `tempest-v1.0-build5`: the source of the kernel in ColorOS 15 v1.0 beta |
 | Name on the phone | `3.18.140-Tempest-v1.0` |
 | Tried on | one SM-G610F. SM-G610M and SM-G610Y: not tried |
 | Status | beta. Calls and SMS work on that phone with one operator. Emergency calls were never tried |
@@ -19,6 +19,7 @@ It is made for that ROM. Do not flash it on Samsung's stock firmware.
 - **SELinux and cgroups:** policies with netlink extended permissions, the cgroup layout that current `init` expects.
 - **Frozen apps can be killed:** Android freezes apps in the background. Before, a frozen app that was killed kept its memory, and `/data` stayed busy at every shutdown.
 - **Apps with a check against debuggers:** `PTRACE_TRACEME` is refused as the policy says, also in permissive mode. Before, such apps could hang for good.
+- **Deep sleep:** the touch driver no longer starts the sensor on wake-up while the panel is dark. Before, that ended in a watchdog reset, so the phone had to be kept awake.
 - **exFAT:** the sdFAT driver also answers to the name `exfat`, so Android 15 mounts exFAT cards.
 - **Battery:** charge limit through `batt_full_capacity`.
 - **Clocks:** CPU up to 1794 MHz and GPU up to 1146 MHz. The kernel starts with 1586 and 1001 MHz and goes higher only after the system has asked for it.
@@ -44,10 +45,10 @@ The configuration is `arch/arm64/configs/tempest_on7xelte_defconfig`. The result
 To compare with the published kernel, check out the tag and set before the build:
 
 ```bash
-export KBUILD_BUILD_USER=revi026 KBUILD_BUILD_VERSION=4 KBUILD_BUILD_TIMESTAMP="Tue Dec 29 20:43:17 +07 2026"
+export KBUILD_BUILD_USER=revi026 KBUILD_BUILD_VERSION=5 KBUILD_BUILD_TIMESTAMP="Thu Dec 31 10:17:11 +07 2026"
 ```
 
-Checked on 2026-12-30 with a fresh clone: `dt.img` is the same byte for byte. `Image` has the same size and differs in 67 of 18,193,176 bytes, all of them build times (one line in the Wi-Fi driver, the dates in the built-in empty initramfs) and the build ID computed from them.
+Checked on 2026-12-31 with a fresh clone: `dt.img` is the same byte for byte. `Image` has the same size and differs in 34 of 18,193,176 bytes, all of them build times (one line in the Wi-Fi driver, the dates in the built-in empty initramfs) and the build ID computed from them.
 
 ### Boot image
 The boot image is `Image`, `dt.img` and a ramdisk (the first stage `init` of a LineageOS 20 build). Take the ramdisk from the boot image of the ROM:

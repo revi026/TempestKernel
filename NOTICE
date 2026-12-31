@@ -21,6 +21,8 @@ Changed by revi026 in December 2026
   drivers/gpu/arm/t83x/r30p0/platform/exynos/gpu_custom_interface.c
   drivers/gpu/arm/t83x/r30p0/platform/exynos/gpu_exynos7870.c
   drivers/input/keyboard/melfas_mip4/mip4.c
+  drivers/input/touchscreen/synaptics_dsx2/synaptics_i2c_rmi.c
+  drivers/input/touchscreen/synaptics_dsx2/synaptics_i2c_rmi.h
   drivers/kernelsu/kernel/Kbuild
   drivers/kernelsu/kernel/manager/apk_sign.c
   drivers/kernelsu/kernel/manager/manager_identity.h
